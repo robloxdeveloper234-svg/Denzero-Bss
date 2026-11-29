@@ -45,6 +45,8 @@ function Ui.Functions.CreateWindow()
         Callback = function(state)
             if state then
                 MainLogic.StopAll()
+            else
+                MainLogic.ResumeAll()
             end
         end
     })
