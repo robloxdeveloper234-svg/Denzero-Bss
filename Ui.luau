@@ -111,6 +111,15 @@ function Ui.Functions.CreateWindow()
         end
     })
 
+    local CollectSproutTokens = FarmingTab:Toggle({
+        Title = "Collect Sprout Tokens",
+        Callback = function(state)
+            --MainLogic.CollectSproutTokens(State)
+            print("Collect Sprout Tokens:", state)
+        end
+    })
+    
+
     local AllowedFieldsForSprouts = FarmingTab:Dropdown({
         Title = "Allowed Fields:",
         Values = MainLogic.Fields,
@@ -131,6 +140,177 @@ function Ui.Functions.CreateWindow()
         end
     })
 
+    local SproutPlantToggle = FarmingTab:Toggle({
+        Title = "Auto Plant Sprouts",
+        Callback = function(state)
+            --MainLogic.PlantSprouts(State)
+            print("Auto Plant Sprouts:", state)
+        end
+    })
+
+    local SproutDayToggle = FarmingTab:Toggle({
+        Title = "Plant Durring Day Only",
+        Callback = function(state)
+            --MainLogic.PlantSproutsOnDay(State)
+            print("Plant Durring Day Only:", state)
+        end
+    })
+
+    local SproutNightToggle = FarmingTab:Toggle({
+        Title = "Plant Durring Night Only",
+        Callback = function(state)
+            --MainLogic.PlantSproutsOnNight(State)
+            print("Plant Durring Night Only:", state)
+        end
+    })
+
+    local SproutsToPlant = FarmingTab:Slider({
+        Title = "Amount of Sprouts to Plant",
+        Value = { Min = 0, Max = 100, Default = 0 },
+        Step = 1,
+        Callback = function(value)
+            --MainLogic.SetSproutsToPlant(value)
+            print("Amount of Sprouts to Plant:", value)
+        end
+    })
+
+    local SproutsLeft = FarmingTab:ProgressBar({
+        Title = "Sprouts Left",
+        Desc = "Sprouts remaining to plant...",
+        Value = {
+            Min = 0, 
+            Max = 100,
+            Default = 0,
+        },
+    })
+
+    FarmingTab:Divider()
+
+    FarmingTab:Paragraph({
+        Title = "Puffshroom Settings",
+    })
+
+    FarmingTab:Space({ Columns = 1 })
+
+    local FarmPuffshrooms = FarmingTab:Toggle({
+        Title = "Farm Puffshrooms",
+        Callback = function(state)
+            --MainLogic.FarmPuffshrooms(State)
+            print("Farm Puffshrooms:", state)
+        end
+    })
+
+    local HighLevelPriorityPuffshrooms = FarmingTab:Toggle({
+        Title = "High Level Priority",
+        Callback = function(state)
+            --MainLogic.HighLevelPriority(State)
+            print("High Level Priority:", state)
+        end
+    })
+
+    local MinimumLevelPuffshrooms = FarmingTab:Slider({
+        Title = "Minimum Level",
+        Value = { Min = 1, Max = 30, Default = 1 },
+        Step = 1,
+        Callback = function(value)
+            --MainLogic.SetPuffshroomMinimumLevel(value)
+            print("Minimum Level:", value)
+        end
+    })
+
+    local MaximumLevelPuffshrooms = FarmingTab:Slider({
+        Title = "Maximum Level",
+        Value = { Min = 1, Max = 30, Default = 30 },
+        Step = 1,
+        Callback = function(value)
+            --MainLogic.SetPuffshroomMaximumLevel(value)
+            print("Maximum Level:", value)
+        end
+    })
+
+    local MinimumTimePuffshrooms = FarmingTab:Slider({
+        Title = "Minimum Time",
+        Value = { Min = 0, Max = 60, Default = 0 },
+        Step = 1,
+        Callback = function(value)
+            --MainLogic.SetPuffshroomMinimumTime(value)
+            print("Minimum Time:", value)
+        end
+    })
+
+    local MinimumRarityPuffshrooms = FarmingTab:Dropdown({
+        Title = "Puffshroom Rarity:",
+        Values = MainLogic.PuffshroomRaritys,
+        Multi = true,
+        Callback = function(selected)
+            --MainLogic.SetAllowedPuffshroomRaritys(selected)
+            print("Selected:", selected)
+        end
+    })
+
+    local AllowedFieldsPuffshrooms = FarmingTab:Dropdown({
+        Title = "Allowed Fields:",
+        Values = MainLogic.Fields,
+        Multi = true,
+        Callback = function(selected)
+            --MainLogic.SetAllowedFieldsPuffshrooms(selected)
+            print("Selected:", selected)
+        end
+    })
+
+    local PriorityFieldsPuffshrooms = FarmingTab:Dropdown({
+        Title = "Priority Fields:",
+        Values = MainLogic.Fields,
+        Multi = true,
+        Callback = function(selected)
+            --MainLogic.SetPriorityFieldsPuffshrooms(selected)
+            print("Selected:", selected)
+        end
+    })
+
+    FarmingTab:Divider()
+
+    FarmingTab:Paragraph({
+        Title = "Badges",
+    })
+
+    FarmingTab:Space({ Columns = 1 })
+
+    local BadgeToggle = FarmingTab:Toggle({
+        Title = "Farm Badges",
+        Callback = function(state)
+            --MainLogic.BadgeFarm(State)
+            print("Farm Badges:", state)
+        end
+    })
+
+    local ClaimBadgesToggle = FarmingTab:Toggle({
+        Title = "Claim Badges",
+        Callback = function(state)
+            --MainLogic.ClaimBadges(State)
+            print("Claim Badges:", state)
+        end
+    })
+
+    local AllowedBadges = FarmingTab:Dropdown({
+        Title = "Allowed Badges:",
+        Values = MainLogic.Fields,
+        Multi = true,
+        Callback = function(selected)
+            --MainLogic.AllowedBadges(selected)
+            print("Selected:", selected)
+        end
+    })
+
+    local BadgePriorities = FarmingTab:Dropdown({
+        Title = "Badge Priorities:",
+        Values = MainLogic.Fields,
+        Multi = true,
+        Callback = function(selected)
+            --MainLogic.BadgesPriorities(selected)
+            print("Selected:", selected)
+        end
+    })
 
 
     
@@ -205,7 +385,43 @@ function Ui.Functions.CreateWindow()
         end
     })
 
-
+    return {
+        Window = Window,
+        HomeTab = HomeTab,
+        FarmingTab = FarmingTab,
+        CombatTab = CombatTab,
+        QuestTab = QuestTab,
+        PlanterTab = PlanterTab,
+        ToysTab = ToysTab,
+        RBCTab = RBCTab,
+        WebhookTab = WebhookTab,
+        ConfigTab = ConfigTab,
+        PlayerTab = PlayerTab,
+        FieldDropdown = FieldDropdown,
+        SproutToggle = SproutToggle,
+        SproutsToPlant = SproutsToPlant,
+        SproutsLeft = SproutsLeft,
+        AllowedFieldsForSprouts = AllowedFieldsForSprouts,
+        AllowedSproutRaritys = AllowedSproutRaritys,
+        CollectSproutTokens = CollectSproutTokens,
+        SproutPlantToggle = SproutPlantToggle,
+        SproutDayToggle = SproutDayToggle,
+        SproutNightToggle = SproutNightToggle,
+        SproutLeft = SproutsLeft,
+        FarmPuffshrooms = FarmPuffshrooms,
+        HighLevelPriorityPuffshrooms = HighLevelPriorityPuffshrooms,
+        MinimumLevelPuffshrooms = MinimumLevelPuffshrooms,
+        MaximumLevelPuffshrooms = MaximumLevelPuffshrooms,
+        MinimumTimePuffshrooms = MinimumTimePuffshrooms,
+        MinimumRarityPuffshrooms = MinimumRarityPuffshrooms,
+        AllowedFieldsPuffshrooms = AllowedFieldsPuffshrooms,
+        PriorityFieldsPuffshrooms = PriorityFieldsPuffshrooms,
+        BadgeToggle = BadgeToggle,
+        ClaimBadgesToggle = ClaimBadgesToggle,
+        AllowedBadges = AllowedBadges,
+        BadgePriorities = BadgePriorities,
+        SpeedSlider = SpeedSlider,
+    }
 end
 
 function Ui.Functions.Notify(Table: {})
