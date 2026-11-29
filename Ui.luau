@@ -43,8 +43,9 @@ function Ui.Functions.CreateWindow()
     HomeTab:Toggle({
         Title = "Stop Everything",
         Callback = function(state)
-            --MainLogic.Toggle(State)
-            print(state)
+            if state then
+                MainLogic.StopAll()
+            end
         end
     })
 
@@ -82,7 +83,7 @@ function Ui.Functions.CreateWindow()
     FarmingTab:Toggle({
         Title = "AutoDig",
         Callback = function(state)
-            --MainLogic.Dig(State)
+            MainLogic.Dig(state)
             print(state)
         end
     })

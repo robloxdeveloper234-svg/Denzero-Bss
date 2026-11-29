@@ -20,7 +20,7 @@ if env.__Denzero.IsActive then
         Title = "Reset",
         Content = "The script has been reset because you executed it again.",
         Duration = 3,
-        Icon = "Lucide:rotate-ccw",
+        Icon = "lucide:rotate-ccw",
     })
     return
 else
@@ -29,7 +29,7 @@ else
         Title = "Welcome",
         Content = "Welcome to Denzero! You can toggle the UI with RightControl.",
         Duration = 3,
-        Icon = "Lucide:smiley",
+        Icon = "lucide:smiley",
     })
     MainLogic.init()
     env.__Denzero.IsActive = true

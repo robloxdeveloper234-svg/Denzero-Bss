@@ -46,24 +46,44 @@ local MainLogic = {
 
 local digThread: thread? = nil
 
-function MainLogic.init()
-    
+local StopSignal = Signal.new()
+local stopRequested = false
+
+function MainLogic.ShouldStop(): boolean
+    return stopRequested
 end
 
+function MainLogic.StopAll()
+    if stopRequested then
+        return
+    end
 
+    stopRequested = true
+    StopSignal:Fire()
+end
+
+function MainLogic.init()
+
+end
 
 function MainLogic.Dig(State: boolean)
     if State then
-        if digThread then
+        if stopRequested or digThread then
             return
         end
 
         digThread = task.spawn(function()
-            while true do
+            while not MainLogic.ShouldStop() do
                 task.wait(0.1)
+                if MainLogic.ShouldStop() then
+                    break
+                end
+
                 local Event = game:GetService("ReplicatedStorage").Events.ToolCollect
                 Event:FireServer()
             end
+
+            digThread = nil
         end)
     elseif digThread then
         task.cancel(digThread)
@@ -72,7 +92,8 @@ function MainLogic.Dig(State: boolean)
 end
 
 function MainLogic:Destroy()
-    
+    MainLogic.StopAll()
+    StopSignal = nil
 end
 
 return MainLogic
