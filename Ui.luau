@@ -131,7 +131,7 @@ function Ui.Functions.CreateWindow()
         end
     })
 
-    
+
 
     
     
@@ -212,4 +212,4 @@ function Ui.Functions.Notify(Table: {})
     WindUI:Notify(Table)
 end
 
-Ui.Functions.CreateWindow()
+return Ui
