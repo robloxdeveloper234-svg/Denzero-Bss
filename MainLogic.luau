@@ -44,25 +44,30 @@ local MainLogic = {
     },
 }
 
+local digThread: thread? = nil
+
 function MainLogic.init()
     
 end
 
-function MainLogic.Dig(State: boolean)
-    local thread = nil
 
+
+function MainLogic.Dig(State: boolean)
     if State then
-        thread = task.spawn(function()
-            while task.wait(0.1) do
+        if digThread then
+            return
+        end
+
+        digThread = task.spawn(function()
+            while true do
+                task.wait(0.1)
                 local Event = game:GetService("ReplicatedStorage").Events.ToolCollect
                 Event:FireServer()
             end
         end)
-
-    else
-        if thread then
-            task.cancel(thread)
-        end
+    elseif digThread then
+        task.cancel(digThread)
+        digThread = nil
     end
 end
 
