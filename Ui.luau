@@ -2,7 +2,7 @@ local Ui = {Functions = {}}
 
 local env = getgenv()
 
---local MainLogic = loadstring(game:HttpGet("https://raw.githubusercontent.com/robloxdeveloper234-svg/Denzero-Bss/refs/heads/main/MainLogic.luau"))()
+local MainLogic = loadstring(game:HttpGet("https://raw.githubusercontent.com/robloxdeveloper234-svg/Denzero-Bss/refs/heads/main/MainLogic.luau"))()
 
 local WindUI = loadstring(game:HttpGet("https://github.com/Footagesus/WindUI/releases/latest/download/main.lua"))()
 
@@ -54,19 +54,16 @@ function Ui.Functions.CreateWindow()
         Icon = "lucide:activity",
         ShowTabTitle = true,
     })
+
     FarmingTab:Paragraph({
         Title = "Main Farming Settings",
     })
 
+    FarmingTab:Space({ Columns = 1 })
+
     local FieldDropdown = FarmingTab:Dropdown({
         Title = "Field:",
-        Values = {
-            "Dandelion Field",
-            "Mushroom Field",
-            "Sunflower Field",
-            "Clover Field",
-            "Blueflower Field",
-        },
+        Values = MainLogic.Fields,
         Callback = function(selected)
             --MainLogic.SelectField(selected)
             print(selected)
@@ -74,13 +71,7 @@ function Ui.Functions.CreateWindow()
     })
 
 
-    local FarmHStack = FarmingTab:HStack()
-
-    local LeftFarmingVStack = FarmHStack:VStack()
-    local RightFarmingVStack = FarmHStack:VStack()
-
-
-    LeftFarmingVStack:Toggle({
+    FarmingTab:Toggle({
         Title = "AutoFarm",
         Callback = function(state)
             --MainLogic.Farm(State)
@@ -88,7 +79,7 @@ function Ui.Functions.CreateWindow()
         end
     })
 
-    LeftFarmingVStack:Toggle({
+    FarmingTab:Toggle({
         Title = "AutoDig",
         Callback = function(state)
             --MainLogic.Dig(State)
@@ -96,7 +87,7 @@ function Ui.Functions.CreateWindow()
         end
     })
 
-    LeftFarmingVStack:Toggle({
+    FarmingTab:Toggle({
         Title = "AutoSprinkler",
         Callback = function(state)
             --MainLogic.Sprinkler(State)
@@ -105,6 +96,45 @@ function Ui.Functions.CreateWindow()
     })
 
     FarmingTab:Divider()
+
+    FarmingTab:Paragraph({
+        Title = "Sprout Settings",
+    })
+    
+    FarmingTab:Space({ Columns = 1 })
+
+    local SproutToggle = FarmingTab:Toggle({
+        Title = "Farm Sprouts",
+        Callback = function(state)
+            --MainLogic.SproutFarm(State)
+            print("Farm Sprouts:", state)
+        end
+    })
+
+    local AllowedFieldsForSprouts = FarmingTab:Dropdown({
+        Title = "Allowed Fields:",
+        Values = MainLogic.Fields,
+        Multi = true,
+        Callback = function(selected)
+            --MainLogic.SetAllowedFields(selected)
+            print("Selected:", selected)
+        end
+    })
+
+    local AllowedSproutRaritys = FarmingTab:Dropdown({
+        Title = "Sprout Rarity:",
+        Values = MainLogic.SproutRaritys,
+        Multi = true,
+        Callback = function(selected)
+            --MainLogic.SetAllowedSproutRaritys(selected)
+            print("Selected:", selected)
+        end
+    })
+
+    
+
+    
+    
 
     local CombatTab = Window:Tab({
         Title = "Combat",
@@ -182,4 +212,4 @@ function Ui.Functions.Notify(Table: {})
     WindUI:Notify(Table)
 end
 
-return Ui
+Ui.Functions.CreateWindow()
