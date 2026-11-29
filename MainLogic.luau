@@ -45,7 +45,7 @@ local MainLogic = {
 }
 
 function MainLogic.init()
-    -- Initialize any necessary logic or variables here
+    
 end
 
 function MainLogic.Dig(State: boolean)
@@ -54,10 +54,11 @@ function MainLogic.Dig(State: boolean)
     if State then
         thread = task.spawn(function()
             while task.wait(0.1) do
-                local Event = cloneref(game:GetService("ReplicatedStorage")).Events.ToolCollect
+                local Event = game:GetService("ReplicatedStorage").Events.ToolCollect
                 Event:FireServer()
             end
         end)
+
     else
         if thread then
             task.cancel(thread)
@@ -66,7 +67,7 @@ function MainLogic.Dig(State: boolean)
 end
 
 function MainLogic:Destroy()
-    -- Clean up any resources or connections here
+    
 end
 
 return MainLogic
