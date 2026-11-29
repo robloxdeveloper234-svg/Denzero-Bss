@@ -2,7 +2,7 @@ local Ui = {Functions = {}}
 
 local env = getgenv()
 
-local MainLogic = loadstring(game:HttpGet("https://raw.githubusercontent.com/robloxdeveloper234-svg/Denzero-Bss/refs/heads/main/MainLogic.luau"))()
+--local MainLogic = loadstring(game:HttpGet("https://raw.githubusercontent.com/robloxdeveloper234-svg/Denzero-Bss/refs/heads/main/MainLogic.luau"))()
 
 local WindUI = loadstring(game:HttpGet("https://github.com/Footagesus/WindUI/releases/latest/download/main.lua"))()
 
@@ -10,6 +10,7 @@ function Ui.Functions.CreateWindow()
     local Window = WindUI:CreateWindow({
         Title = "Denzero",
         Author = "By Anonymous Dev",
+        ToggleKey = Enum.KeyCode.RightControl,
     -- KeySystem = {
     --     Title = "Access Required",
     --    Note = "Get your key at discord.gg/example",
@@ -35,7 +36,8 @@ function Ui.Functions.CreateWindow()
     local HomeTab = Window:Tab({
         Title = "Home",
         Desc = "Main tab of the script",
-        Icon = "Lucide:house",
+        Icon = "lucide:house",
+        ShowTabTitle = true,
     })
 
     HomeTab:Toggle({
@@ -45,10 +47,139 @@ function Ui.Functions.CreateWindow()
             print(state)
         end
     })
+
+    local FarmingTab = Window:Tab({
+        Title = "Farming",
+        Desc = "Farming-related settings",
+        Icon = "lucide:activity",
+        ShowTabTitle = true,
+    })
+    FarmingTab:Paragraph({
+        Title = "Main Farming Settings",
+    })
+
+    local FieldDropdown = FarmingTab:Dropdown({
+        Title = "Field:",
+        Values = {
+            "Dandelion Field",
+            "Mushroom Field",
+            "Sunflower Field",
+            "Clover Field",
+            "Blueflower Field",
+        },
+        Callback = function(selected)
+            --MainLogic.SelectField(selected)
+            print(selected)
+        end
+    })
+
+
+    local FarmHStack = FarmingTab:HStack()
+
+    local LeftFarmingVStack = FarmHStack:VStack()
+    local RightFarmingVStack = FarmHStack:VStack()
+
+
+    LeftFarmingVStack:Toggle({
+        Title = "AutoFarm",
+        Callback = function(state)
+            --MainLogic.Farm(State)
+            print(state)
+        end
+    })
+
+    LeftFarmingVStack:Toggle({
+        Title = "AutoDig",
+        Callback = function(state)
+            --MainLogic.Dig(State)
+            print(state)
+        end
+    })
+
+    LeftFarmingVStack:Toggle({
+        Title = "AutoSprinkler",
+        Callback = function(state)
+            --MainLogic.Sprinkler(State)
+            print(state)
+        end
+    })
+
+    FarmingTab:Divider()
+
+    local CombatTab = Window:Tab({
+        Title = "Combat",
+        Desc = "Combat-related settings",
+        Icon = "lucide:sword",
+        ShowTabTitle = true,
+    })
+
+    local QuestTab = Window:Tab({
+        Title = "Quests",
+        Desc = "Quest-related settings",
+        Icon = "lucide:clipboard",
+        ShowTabTitle = true,
+    })
+
+    local PlanterTab = Window:Tab({
+        Title = "Planters",
+        Desc = "Planter-related settings",
+        Icon = "lucide:sprout",
+        ShowTabTitle = true,
+    })
+
+    local ToysTab = Window:Tab({
+        Title = "Toys",
+        Desc = "Toys-related settings",
+        Icon = "lucide:shapes",
+        ShowTabTitle = true,
+    })
+
+    local RBCTab = Window:Tab({
+        Title = "RBC",
+        Desc = "Robo Bear Challenge-related settings",
+        Icon = "lucide:sword",
+        ShowTabTitle = true,
+    })
+
+    local WebhookTab = Window:Tab({
+        Title = "Webhook",
+        Desc = "Webhook-related settings",
+        Icon = "lucide:link",
+        ShowTabTitle = true,
+    })
+
+    local ConfigTab = Window:Tab({
+        Title = "Config",
+        Desc = "Configuration settings",
+        Icon = "lucide:settings",
+        ShowTabTitle = true,
+    })
+
+    local PlayerTab = Window:Tab({
+        Title = "Player",
+        Desc = "Player-related settings",
+        Icon = "lucide:user",
+        ShowTabTitle = true,
+    })
+
+    local SpeedSlider = PlayerTab:Slider({
+        Title = "Speed",
+        Value = {
+            Min = 20,
+            Max = 100,
+            Default = 30
+        },
+        Callback = function(value)
+            --MainLogic.SetSpeed(value)
+            print("Speed:", value)
+        end
+    })
+
+
 end
 
 function Ui.Functions.Notify(Table: {})
     WindUI:Notify(Table)
 end
 
-return Ui
+Ui.Functions.CreateWindow()

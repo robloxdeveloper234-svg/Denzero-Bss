@@ -25,6 +25,12 @@ if env.__Denzero.IsActive then
     return
 else
     Ui.Functions.CreateWindow()
+    Ui.Functions.Notify({
+        Title = "Welcome",
+        Content = "Welcome to Denzero! You can toggle the UI with RightControl.",
+        Duration = 3,
+        Icon = "Lucide:smiley",
+    })
     --MainLogic.init()
     env.__Denzero.IsActive = true
 end
