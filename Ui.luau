@@ -2,11 +2,11 @@ local Ui = {Functions = {}}
 
 local env = getgenv()
 
-local MainLogic = nil
+local MainLogic = loadstring(game:HttpGet("https://raw.githubusercontent.com/robloxdeveloper234-svg/Denzero-Bss/refs/heads/main/MainLogic.luau"))()
 
 local WindUI = loadstring(game:HttpGet("https://github.com/Footagesus/WindUI/releases/latest/download/main.lua"))()
 
-local function CreateWindow()
+function Ui.Functions.CreateWindow()
     local Window = WindUI:CreateWindow({
         Title = "Denzero",
         Author = "By Anonymous Dev",
@@ -30,8 +30,12 @@ local function CreateWindow()
 
     env.__Denzero.UI.Window = Window
 
+    
+
     local HomeTab = Window:Tab({
         Title = "Home",
+        Desc = "Main tab of the script",
+        Icon = "Lucide:house",
     })
 
     HomeTab:Toggle({
@@ -41,34 +45,10 @@ local function CreateWindow()
             print(state)
         end
     })
- 
-
 end
 
 function Ui.Functions.Notify(Table: {})
     WindUI:Notify(Table)
 end
 
-function Ui.Functions.Init()
-    if env.__Denzero.UI.IsActive then
-        env.__Denzero.UI.Window:Destroy()
-        --MainLogic:Destroy()
-        task.wait(0.5)
-        CreateWindow()
-        --MainLogic.init()
-        WindUI:Notify({
-            Title = "Reset",
-            Content = "The script has been reset because you executed it again.",
-            Duration = 3,
-            Icon = "lucide:rotate-ccw",
-        })
-        return
-    end
-
-    CreateWindow()
-    --MainLogic.init()
-    env.__Denzero.UI.IsActive = true
-end
-
-Ui.Functions.Init()
---return Ui
+return Ui
