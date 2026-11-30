@@ -1,9 +1,12 @@
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local ReplicatedFirst = game:GetService("ReplicatedFirst")
 local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
 local HttpService = game:GetService("HttpService")
 local VirtualUser = game:GetService("VirtualUser")
+local GuiService = game:GetService("GuiService")
+local TeleportService = game:GetService("TeleportService")
 
 local LocalPlayer = Players.LocalPlayer
 
@@ -50,7 +53,12 @@ do
     Executor.Request = env.request or env.http_request
     Executor.SetIdentity = env.setthreadidentity or env.set_thread_identity
     Executor.GetUpvalues = env.getupvalues
+    Executor.QueueOnTeleport = env.queue_on_teleport
 end
+
+-- Re-run after an auto-rejoin
+local REJOIN_LOADER =
+    'loadstring(game:HttpGet("https://raw.githubusercontent.com/robloxdeveloper234-svg/Denzero-Bss/refs/heads/main/Loader.luau"))()'
 
 ------------------------------------------------------------------
 -- Game build data
@@ -67,20 +75,34 @@ local GAME = {
         GiveQuestFromPool = "GiveQuestFromPool", -- same controller: (poolName)
         CompleteQuestFromPool = "CompleteQuestFromPool", -- same controller: (poolName)
         PlanterCollect = "PlanterModelCollect", -- LocalPlanters.PromptCollect: (actorId)
-        PlayerActives = "PlayerActivesCommand", -- PlayerActives.ClientRegisterUse: ({ Name = activeName })
+        PlayerActives = "PlayerActivesCommand", -- PlayerActives.ClientActivate: ({ Name = activeName })
         RetrievePlayerStats = "RetrievePlayerStats", -- RemoteFunction, returns the server's copy of the stats
+        -- RemoteFunction. Camera.Controllers.Shop buyButtonPress: ("Purchase", pack) and
+        -- ("Equip", pack), pack = { Category, Type, Amount? } from the shop item's values.
+        -- Returns true on success. Equip verified live from 333 studs away.
+        ItemPackage = "ItemPackageEvent",
+        -- RemoteFunction. HoneycombTools.BuildEditor ConstructCell:
+        -- (x, y, itemType, amount, confirmAll, mythicChoice) -> (newCount, success, honeycomb, discoveredBees, eggUses)
+        HatchCell = "ConstructHiveCellFromEgg",
     },
 
     HoneyArgument = "ToggleHoneyMaking",
+
+    -- Activatables.Hives hivePhase(): "Idle" shows "Make Honey"; every other phase shows
+    -- "Stop Making Honey". ToggleHoneyMaking is a toggle, so it is only pressed while Idle.
+    HiveIdlePhase = "Idle",
 
     -- The game's LocalScripts run at identity 2. Game modules that require() other modules
     -- refuse when called from the executor's identity, so those calls are made at this one.
     GameIdentity = 2,
 
-    -- UNKNOWN on this build: no client code contains the sprinkler's active name, and the
-    -- account used for verification owns no sprinkler. Capture it with a remote spy on
-    -- PlayerActivesCommand while placing a sprinkler by hand, then set it here.
+    -- The sprinkler's active is "Sprinkler Builder" (EggTypes "SprinklerBuilder": "Use while
+    -- standing in flowers to place a Sprinkler"). Left nil because sprinkler placement is not
+    -- implemented yet; setting it only unlocks the toggle.
     SprinklerActiveName = nil,
+
+    -- Shop item categories (workspace.Shops.*.Items.*.ItemCategory) the gear manager buys
+    GearCategories = { Collector = true, Accessory = true },
 }
 
 -- Tuning. Speeds and timeouts are uncalibrated starting points.
@@ -97,9 +119,27 @@ local FARM_CONFIG = {
     SchedulerIdle = 0.25,
     IdleDelay = 1,
     DigInterval = 0.1,
-    ConvertStallTimeout = 15, -- give up when pollen stops dropping for this long
+    ConvertStallTimeout = 15, -- pollen not dropping for this long counts as one stall
+    ConvertMaxStalls = 4, -- stalls in a row before the attempt is abandoned and retried
+    ConvertMaxPresses = 4, -- Make Honey presses per attempt (only ever pressed while Idle)
+    ConvertPressSettle = 3, -- seconds after a press before an Idle phase counts as "didn't start"
+    ConvertPadRadius = 8, -- leaving the pad stops conversion, so stay this close
+    ConvertTravelAttempts = 3,
+    ConvertRetryDelay = 5, -- seconds between failed attempts while a conversion is still owed
     ConvertPollDelay = 0.5,
     ConvertServerCheckInterval = 2, -- the client animates CoreStats.Pollen, so a 0 is confirmed with the server
+    ConvertSettleMax = 180, -- hard cap on waiting for honey to stop rising after the bag is empty
+    ConvertHoneyStableTime = 4, -- honey unchanged this long = bees done (it rose in ~2 s steps)
+    ProgressionInterval = 3, -- seconds between goal re-evaluations
+    GoalSwitchRatio = 0.5, -- switch goals only when another is this much cheaper (weighted)
+    PurchaseRetryCooldown = 300, -- seconds to skip a goal after a failed purchase or hatch
+    PurchaseMaxFailures = 3, -- failures before a goal is skipped for the rest of the session
+    PurchaseVerifyTimeout = 6,
+    PlanterPlaceTimeout = 6, -- seconds to wait for a placed planter to load in
+    PlanterCollectTimeout = 6, -- seconds to wait for a harvested planter to unload
+    PlanterPlaceCooldown = 120, -- seconds to skip a planter type after a failed placement
+    PlanterCollectRadius = 8, -- LocalPlanters harvests within 12 studs; stand closer than that
+    MaxPlantersCap = 3, -- UI slider maximum; the server's real limit isn't readable client-side
     ActivateSettleDelay = 0.6, -- wait after arriving before using a toy or the hive
     ToyRewardDelay = 2.5, -- wait before asking the server whether a toy use registered
     ToyRetryCooldown = 600, -- seconds to skip a toy the server refused
@@ -118,6 +158,13 @@ local FARM_CONFIG = {
     PlayerApplyInterval = 0.5,
     StatusInterval = 1,
     WebhookCheckInterval = 5,
+    AvoidMobRadius = 25, -- while farming, a mob this close sends us to the far side of the field
+    QuestPlanInterval = 2, -- seconds between re-reading quest progress
+    GateCacheTime = 60, -- seconds to reuse the gate verdicts
+    FieldListRefresh = 30, -- seconds between refreshing the unlocked-field dropdown
+    LogLines = 12, -- activity lines kept for the Home tab
+    RejoinDelay = 5, -- seconds after a disconnect message before rejoining
+    PatternRandomPoints = 24,
 }
 
 local function DefaultSettings()
@@ -144,6 +191,20 @@ local function DefaultSettings()
         MobFightTimeout = 90,
         AutoPlanters = false,
         PlanterGrowth = 100,
+        AutoPlacePlanters = false,
+        PlanterTypes = {}, -- planter active names; empty = any owned planter
+        PlanterFields = {}, -- empty = pick the best unlocked field
+        MaxPlanters = 3,
+        AutoProgression = false,
+        ProgressBees = true, -- buy Basic Eggs and hatch owned eggs into empty cells
+        ProgressHiveSlots = true,
+        ProgressGear = true,
+        AutoEquipGear = true,
+        FeedTreats = false,
+        TreatReserve = 20,
+        GearSlots = {}, -- "Collector" and accessory slot names; empty = all
+        HoneyReserve = 0,
+        ProgressionField = true, -- AutoFarm farms the hive's best field instead of the picked one
         CustomWalkSpeed = false,
         WalkSpeed = 30,
         CustomJumpPower = false,
@@ -153,12 +214,30 @@ local function DefaultSettings()
         WebhookEnabled = false,
         WebhookUrl = "",
         WebhookInterval = 10,
+        FieldPattern = "Snake",
+        FieldArea = "Full",
+        AvoidMobs = false,
+        ConvertHoney = true,
+        WaitBeforeConvert = false,
+        ConvertWaitTime = 15,
+        QuestObjectives = false,
+        QuestFarmPollen = true,
+        QuestFarmMobs = false,
+        QuestUseToys = false,
+        QuestFarmPuffshrooms = false,
+        DisableRendering = false,
+        HideParticles = false,
+        HideOtherPlayers = false,
+        AutoRejoin = false,
     }
 end
 
 -- Settings that may legitimately be nil ("unset") and so never appear in DefaultSettings
 local NULLABLE_SETTINGS = {
     Field = true,
+    BestBlueField = true,
+    BestRedField = true,
+    BestWhiteField = true,
 }
 
 ------------------------------------------------------------------
@@ -360,6 +439,10 @@ local MainLogic = {
         "Sprout Summoner",
     },
 
+    FieldPatterns = { "Snake", "Square", "Diamond", "Random" },
+    FieldAreas = { "Full", "Center", "Left", "Right", "Top", "Bottom" },
+    PollenColors = { "Blue", "Red", "White" },
+
     -- Fallback only, for when workspace.FlowerZones is missing a field
     FieldPositions = {
         ["Dandelion Field"] = Vector3.new(-32, 4, 222),
@@ -399,10 +482,42 @@ function MainLogic.new()
     self.questLastAction = {}
     self.mobRetryAt = {}
     self.planterRetryAt = {}
+    self.planterPlaceRetryAt = {}
+    self.planterCapDetected = nil -- set when the server refuses a placement below MaxPlanters
     self.warnedOnce = {}
+
+    -- Conversion: `conversion` is the running attempt (re-entry guard); `conversionPending`
+    -- stays set from the moment a conversion is owed until one is verified complete.
+    self.conversion = nil
+    self.conversionPending = false
+    self.conversionRequested = false -- set by progression to convert early for a purchase
+    self.nextConversionAttempt = 0
+    self.lastConversion = nil
+
+    -- Progression
+    self.progress = nil -- last snapshot, read by the status loop
+    self.progressAt = 0
+    self.currentGoal = nil
+    self.goals = nil
+    self.goalRetryAt = {}
+    self.goalFailures = {}
+    self.gameModules = {}
+    self.shopCatalog = nil
 
     self.savedWalkSpeed = nil
     self.savedJumpPower = nil
+
+    self.fullSince = nil
+    self.farmRouteKey = nil
+    self.gateCache = nil
+    self.questPlan = nil
+    self.questPlanAt = 0
+    self.questObjective = nil
+    self.logLines = {}
+    self.particleStates = setmetatable({}, { __mode = "k" })
+    self.antiLagConnections = {}
+    self.rejoinConnection = nil
+    self.fieldListShown = nil
 
     self.sessionStartHoney = nil
     self.sessionStartClock = os.clock()
@@ -470,8 +585,19 @@ function MainLogic:WarnOnce(key: string, title: string, content: string)
     self:Notify(title, content)
 end
 
+function MainLogic:Log(text: string)
+    table.insert(self.logLines, os.date("%H:%M:%S") .. "  " .. text)
+
+    while #self.logLines > FARM_CONFIG.LogLines do
+        table.remove(self.logLines, 1)
+    end
+end
+
 function MainLogic:SetTask(text: string)
-    self.task = text
+    if text ~= self.task then
+        self.task = text
+        self:Log(text)
+    end
 end
 
 ------------------------------------------------------------------
@@ -551,6 +677,30 @@ function MainLogic:SelectField(selected: any)
     self.farmWaypoints = nil
     self.farmField = nil
     self.farmWaypointIndex = 1
+end
+
+function MainLogic:SetAutoProgression(state: boolean)
+    self:Set("AutoProgression", state == true)
+
+    if state then
+        -- Start from a fresh read and give previously failed goals another chance
+        self.progressAt = 0
+        table.clear(self.goalRetryAt)
+        table.clear(self.goalFailures)
+    else
+        self.currentGoal = nil
+        self.goals = nil
+        self.conversionRequested = false
+    end
+end
+
+function MainLogic:ReevaluateProgression()
+    self.currentGoal = nil
+    table.clear(self.goalRetryAt)
+    table.clear(self.goalFailures)
+    self.planterCapDetected = nil
+    table.clear(self.planterPlaceRetryAt)
+    self:UpdateProgress(true)
 end
 
 function MainLogic:CanPlaceSprinklers(): boolean
@@ -650,6 +800,41 @@ function MainLogic:CallAsGame(fn: (...any) -> ...any, ...: any): (boolean, ...an
     end
 
     return table.unpack(result, 1, result.n)
+end
+
+-- require() at the game's identity, cached. `path` is a dotted path under ReplicatedStorage.
+function MainLogic:RequireGame(path: string): any
+    local cached = self.gameModules[path]
+    if cached ~= nil then
+        return cached or nil
+    end
+
+    local instance: Instance? = ReplicatedStorage
+    for part in path:gmatch("[^%.]+") do
+        instance = instance and instance:FindFirstChild(part)
+    end
+
+    local module = nil
+    if instance and instance:IsA("ModuleScript") then
+        local ok, result = self:CallAsGame(require, instance)
+        if ok then
+            module = result
+        end
+    end
+
+    -- false marks "tried and failed" so a missing module isn't required every tick
+    self.gameModules[path] = module or false
+    return module
+end
+
+-- Refetch the client stat cache from the server, as the game does after a purchase
+function MainLogic:RefreshStatCache()
+    local cache = self:RequireGame("ClientStatCache")
+    if type(cache) == "table" and type(cache.Update) == "function" then
+        self:CallAsGame(function()
+            cache:Update()
+        end)
+    end
 end
 
 function MainLogic:GetCharacter(): Model?
@@ -944,7 +1129,178 @@ function MainLogic:GetFieldSurface(fieldName: string): (Vector3?, BasePart?)
     return MainLogic.FieldPositions[fieldName], nil
 end
 
--- Snake sweep across the field so the whole area gets covered
+------------------------------------------------------------------
+-- Unlocked fields
+------------------------------------------------------------------
+-- Bee count is the number of filled cells in the stats Honeycomb grid
+function MainLogic:GetBeeCount(): number
+    local stats = self:GetStats()
+    local grid = stats and stats.Honeycomb
+    local count = 0
+
+    if type(grid) == "table" then
+        for _, column in grid do
+            if type(column) == "table" then
+                for _, cell in column do
+                    if type(cell) == "table" and cell.Type then
+                        count += 1
+                    end
+                end
+            end
+        end
+    end
+
+    return count
+end
+
+-- Whether any bee gate is open for this account, by the gates' own Requirements modules
+-- through StatReqs (the same check GateManager uses to make a door passable)
+function MainLogic:AnyGateOpen(): boolean
+    local cache = self.gateCache
+    if cache and os.clock() < cache.Expires then
+        return cache.Open
+    end
+
+    local open = false
+    local gates = workspace:FindFirstChild("Gates")
+    local stats = self:GetStats()
+
+    if not self.statReqs then
+        self.statReqs = SafeRequire(ReplicatedStorage:FindFirstChild("StatReqs"))
+    end
+
+    if gates and stats and type(self.statReqs) == "table" then
+        for _, gate in gates:GetChildren() do
+            if gate.Name:match("^%d+ Bee Gate$") then
+                local list = SafeRequire(gate:FindFirstChild("Requirements"))
+                if list then
+                    local ok, passed = self:CallAsGame(self.statReqs.Check, stats, list)
+                    if ok and passed then
+                        open = true
+                        break
+                    end
+                end
+            end
+        end
+    end
+
+    self.gateCache = { Open = open, Expires = os.clock() + FARM_CONFIG.GateCacheTime }
+    return open
+end
+
+-- Starting Zone fields (tagged by the game's own ZoneGroup value) are always open. Fields
+-- are not linked to specific gates in game data, so once any bee gate opens they all show.
+function MainLogic:IsFieldAccessible(fieldName: string): boolean
+    local zone = self:GetFieldPart(fieldName)
+    if not zone then
+        return false
+    end
+
+    local group = zone:FindFirstChild("ZoneGroup")
+    if group and group:IsA("StringValue") and group.Value == "Starting Zone" then
+        return true
+    end
+
+    return self:AnyGateOpen()
+end
+
+function MainLogic:GetAccessibleFields(): { string }
+    local fields = {}
+
+    for _, fieldName in MainLogic.Fields do
+        if self:IsFieldAccessible(fieldName) then
+            table.insert(fields, fieldName)
+        end
+    end
+
+    return fields
+end
+
+-- Highest share of a pollen colour among unlocked fields, from each zone's colour values
+function MainLogic:BestFieldForColor(color: string): string?
+    local chosen = self.Settings["Best" .. color .. "Field"]
+    if chosen and self:IsFieldAccessible(chosen) then
+        return chosen
+    end
+
+    local best, bestShare = nil, -1
+    for _, fieldName in self:GetAccessibleFields() do
+        local zone = self:GetFieldPart(fieldName)
+        local share = zone and zone:FindFirstChild(color)
+        if share and share:IsA("NumberValue") and share.Value > bestShare then
+            best, bestShare = fieldName, share.Value
+        end
+    end
+
+    return best
+end
+
+------------------------------------------------------------------
+-- Field routes
+------------------------------------------------------------------
+-- Part of the field to farm, as a centre offset and half extents in the zone's frame
+local function FieldSubArea(halfX: number, halfZ: number, area: string): (number, number, number, number)
+    if area == "Center" then
+        return 0, 0, halfX * 0.5, halfZ * 0.5
+    elseif area == "Left" then
+        return -halfX * 0.5, 0, halfX * 0.5, halfZ
+    elseif area == "Right" then
+        return halfX * 0.5, 0, halfX * 0.5, halfZ
+    elseif area == "Top" then
+        return 0, -halfZ * 0.5, halfX, halfZ * 0.5
+    elseif area == "Bottom" then
+        return 0, halfZ * 0.5, halfX, halfZ * 0.5
+    end
+
+    return 0, 0, halfX, halfZ
+end
+
+-- Points in the zone's local XZ plane for each pattern
+local function PatternPoints(pattern: string, cx: number, cz: number, hx: number, hz: number, step: number): { Vector2 }
+    local points = {}
+
+    if pattern == "Square" then
+        -- Concentric rectangles, outermost first
+        local inset = 0
+        while inset < math.min(hx, hz) do
+            local x0, x1 = cx - hx + inset, cx + hx - inset
+            local z0, z1 = cz - hz + inset, cz + hz - inset
+            table.insert(points, Vector2.new(x0, z0))
+            table.insert(points, Vector2.new(x1, z0))
+            table.insert(points, Vector2.new(x1, z1))
+            table.insert(points, Vector2.new(x0, z1))
+            inset += step
+        end
+    elseif pattern == "Diamond" then
+        -- Rhombus loops shrinking towards the centre
+        for _, scale in { 1, 0.66, 0.33 } do
+            table.insert(points, Vector2.new(cx, cz - hz * scale))
+            table.insert(points, Vector2.new(cx + hx * scale, cz))
+            table.insert(points, Vector2.new(cx, cz + hz * scale))
+            table.insert(points, Vector2.new(cx - hx * scale, cz))
+        end
+    elseif pattern == "Random" then
+        for _ = 1, FARM_CONFIG.PatternRandomPoints do
+            table.insert(points, Vector2.new(cx + (math.random() * 2 - 1) * hx, cz + (math.random() * 2 - 1) * hz))
+        end
+    else
+        -- Snake: columns, reversing every other one so the path never jumps across
+        local columns = math.max(1, math.ceil(hx * 2 / step))
+        local rows = math.max(1, math.ceil(hz * 2 / step))
+
+        for column = 0, columns do
+            local x = cx - hx + column * (hx * 2) / columns
+            for row = 0, rows do
+                local travelled = row * (hz * 2) / rows
+                local z = if column % 2 == 0 then cz - hz + travelled else cz + hz - travelled
+                table.insert(points, Vector2.new(x, z))
+            end
+        end
+    end
+
+    return points
+end
+
 function MainLogic:BuildFieldWaypoints(fieldName: string): { Vector3 }?
     local zone = self:GetFieldPart(fieldName)
     if not zone then
@@ -952,26 +1308,16 @@ function MainLogic:BuildFieldWaypoints(fieldName: string): { Vector3 }?
     end
 
     local surfaceY = GetTopSurface(zone).Y
-    local spanX = math.max(zone.Size.X / 2 - FARM_CONFIG.EdgePadding, 1) * 2
-    local spanZ = math.max(zone.Size.Z / 2 - FARM_CONFIG.EdgePadding, 1) * 2
+    local halfX = math.max(zone.Size.X / 2 - FARM_CONFIG.EdgePadding, 1)
+    local halfZ = math.max(zone.Size.Z / 2 - FARM_CONFIG.EdgePadding, 1)
 
-    local columns = math.max(1, math.ceil(spanX / FARM_CONFIG.RoamStep))
-    local rows = math.max(1, math.ceil(spanZ / FARM_CONFIG.RoamStep))
+    local cx, cz, hx, hz = FieldSubArea(halfX, halfZ, self.Settings.FieldArea)
+    local points = PatternPoints(self.Settings.FieldPattern, cx, cz, hx, hz, FARM_CONFIG.RoamStep)
 
     local waypoints = {}
-
-    for column = 0, columns do
-        local x = -(spanX / 2) + (column * spanX / columns)
-
-        for row = 0, rows do
-            local travelled = row * spanZ / rows
-
-            -- Reverse every other column so the path never jumps across the field
-            local z = if column % 2 == 0 then -(spanZ / 2) + travelled else (spanZ / 2) - travelled
-
-            local world = zone.CFrame:PointToWorldSpace(Vector3.new(x, 0, z))
-            table.insert(waypoints, Vector3.new(world.X, surfaceY, world.Z))
-        end
+    for _, point in points do
+        local world = zone.CFrame:PointToWorldSpace(Vector3.new(point.X, 0, point.Y))
+        table.insert(waypoints, Vector3.new(world.X, surfaceY, world.Z))
     end
 
     return waypoints
@@ -1047,11 +1393,8 @@ function MainLogic:FarmStep(fieldName: string)
         return
     end
 
-    if self.Settings.CollectTokens and self:CollectNearestToken(zone, FARM_CONFIG.TokenRadius) then
-        return
-    end
-
-    if self.farmWaypoints == nil or self.farmField ~= fieldName then
+    local routeKey = ("%s|%s|%s"):format(fieldName, self.Settings.FieldPattern, self.Settings.FieldArea)
+    if self.farmWaypoints == nil or self.farmRouteKey ~= routeKey then
         local built = self:BuildFieldWaypoints(fieldName)
         if not built or #built == 0 then
             self:WarnOnce("route:" .. fieldName, "AutoFarm", ("Could not build a route for %s"):format(fieldName))
@@ -1070,7 +1413,33 @@ function MainLogic:FarmStep(fieldName: string)
 
         self.farmWaypoints = built
         self.farmField = fieldName
+        self.farmRouteKey = routeKey
         self.farmWaypointIndex = nearest
+    end
+
+    -- A mob close by: head for the waypoint farthest from it instead of the next one
+    if self.Settings.AvoidMobs then
+        local monster = self:FindMonsterNear(root.Position, FARM_CONFIG.AvoidMobRadius)
+        local monsterPosition = monster and GetWorldPosition(monster)
+
+        if monsterPosition then
+            local farthest, farthestDistance = nil, -1
+            for _, point in self.farmWaypoints do
+                local distance = (point - monsterPosition).Magnitude
+                if distance > farthestDistance then
+                    farthest, farthestDistance = point, distance
+                end
+            end
+
+            if farthest then
+                self:WalkTo(farthest, 3)
+                return
+            end
+        end
+    end
+
+    if self.Settings.CollectTokens and self:CollectNearestToken(zone, FARM_CONFIG.TokenRadius) then
+        return
     end
 
     local waypoints = self.farmWaypoints
@@ -1127,88 +1496,290 @@ function MainLogic:GetHiveStandPosition(): Vector3?
     return nil
 end
 
-function MainLogic:ConvertHoney(): boolean
-    local standAt = self:GetHiveStandPosition()
-    if not standAt then
-        self:WarnOnce("nohive", "Convert", "No hive found. Claim a hive first.")
+-- Same source as the hive button's hivePhase(): the hive's Phase value. Live values seen:
+-- "Idle", and "ProducingHoney" for as long as honey-making is switched on.
+function MainLogic:GetHivePhase(): string?
+    local hive = self:GetHive()
+    local phase = hive and hive:FindFirstChild("Phase")
+
+    if phase and phase:IsA("StringValue") then
+        return phase.Value
+    end
+
+    return nil
+end
+
+-- Conversion is one blocking job inside the scheduler, so nothing else can move the
+-- character while it runs. Its stages:
+--   Travel   -> reach the hive pad (retried)
+--   Start    -> press Make Honey, but only while the hive is Idle (the button is a toggle)
+--   Convert  -> hold the pad while pollen drops; re-press if the hive falls back to Idle
+--   Settle   -> bag confirmed empty by the server; wait until honey stops rising
+--   Verify   -> server pollen is 0 and server honey went up
+-- A failed attempt leaves conversionPending set, so farming cannot resume on a half-
+-- converted bag; the scheduler retries after ConvertRetryDelay.
+
+function MainLogic:SetConversionStage(conv: { [string]: any }, stage: string)
+    conv.Stage = stage
+    conv.StageSince = os.clock()
+    self:SetTask("Converting: " .. stage)
+end
+
+function MainLogic:GetServerPollenAndHoney(): (number?, number?)
+    local server = self:GetServerStats()
+    if not server then
+        return nil, nil
+    end
+
+    return tonumber(server.Pollen), tonumber(server.Honey)
+end
+
+-- Stay on the pad: leaving it stops conversion. Returns false when the character is gone.
+function MainLogic:HoldHivePad(standAt: Vector3): boolean
+    local root = self:GetRoot()
+    if not root or not self:GetHumanoid() then
         return false
     end
 
-    if not self:TweenTo(standAt) then
+    if (root.Position - standAt).Magnitude > FARM_CONFIG.ConvertPadRadius then
+        return self:TweenTo(standAt)
+    end
+
+    return true
+end
+
+-- Presses Make Honey only when the hive reports Idle, so a press can never switch an
+-- active conversion off. Returns true if it pressed.
+function MainLogic:PressMakeHoney(conv: { [string]: any }, remote: Instance): boolean
+    if self:GetHivePhase() ~= GAME.HiveIdlePhase then
         return false
+    end
+
+    if conv.Presses >= FARM_CONFIG.ConvertMaxPresses then
+        return false
+    end
+
+    if os.clock() - (conv.LastPress or 0) < FARM_CONFIG.ConvertPressSettle then
+        return false
+    end
+
+    conv.Presses += 1
+    conv.LastPress = os.clock()
+
+    pcall(function()
+        (remote :: RemoteEvent):FireServer(GAME.HoneyArgument)
+    end)
+
+    return true
+end
+
+function MainLogic:RunConversion(conv: { [string]: any }): (boolean, string)
+    local remote = GetEvent(GAME.Remotes.HiveCommand)
+    if not remote then
+        self:WarnOnce("nohivecommand", "Convert", GAME.Remotes.HiveCommand .. " remote is missing.")
+        return false, "remote missing"
+    end
+
+    -- Travel
+    self:SetConversionStage(conv, "travelling to hive")
+
+    local standAt = nil
+    for _ = 1, FARM_CONFIG.ConvertTravelAttempts do
+        standAt = self:GetHiveStandPosition()
+        if not standAt then
+            self:WarnOnce("nohive", "Convert", "No hive found. Claim a hive first.")
+            return false, "no hive"
+        end
+
+        if self:TweenTo(standAt) then
+            break
+        end
+
+        if self:ShouldStop() or not self:GetHumanoid() then
+            return false, "interrupted while travelling"
+        end
+
+        task.wait(1)
+    end
+
+    local root = self:GetRoot()
+    if not standAt or not root or (root.Position - standAt).Magnitude > FARM_CONFIG.ConvertPadRadius then
+        return false, "could not reach the hive"
     end
 
     task.wait(FARM_CONFIG.ActivateSettleDelay)
 
-    local remote = GetEvent(GAME.Remotes.HiveCommand)
-    if not remote then
-        self:WarnOnce("nohivecommand", "Convert", GAME.Remotes.HiveCommand .. " remote is missing.")
-        return false
+    -- The server's numbers are the reference; the client animates CoreStats
+    local serverPollen, serverHoney = self:GetServerPollenAndHoney()
+    local clientPollen = self:GetPollen()
+    conv.StartPollen = serverPollen or clientPollen
+    conv.StartHoney = serverHoney or self:GetHoney()
+
+    if conv.StartPollen <= 0 then
+        return true, "bag already empty"
     end
 
-    local lastPollen = self:GetPollen()
-    if lastPollen <= 0 then
-        return true
-    end
+    -- Start
+    self:SetConversionStage(conv, "starting")
+    self:PressMakeHoney(conv, remote)
 
-    pcall(function()
-        remote:FireServer(GAME.HoneyArgument)
-    end)
+    -- Convert
+    self:SetConversionStage(conv, "converting")
 
+    local lastPollen = clientPollen
     local lastProgress = os.clock()
-    local retried = false
+    local stalls = 0
     local nextServerCheck = 0
 
     while true do
-        if self:ShouldStop() or not self:GetHumanoid() then
-            return false
+        if self:ShouldStop() then
+            return false, "stopped"
         end
 
         task.wait(FARM_CONFIG.ConvertPollDelay)
 
+        local travelled = false
+        local before = self:GetRoot()
+        if before and (before.Position - standAt).Magnitude > FARM_CONFIG.ConvertPadRadius then
+            travelled = true
+        end
+
+        if not self:HoldHivePad(standAt) then
+            return false, "character lost"
+        end
+
+        if travelled then
+            -- Time spent walking back isn't a stall
+            lastProgress = os.clock()
+        end
+
         local pollen = self:GetPollen()
 
-        -- The game animates CoreStats.Pollen down while converting, so a 0 there can be
-        -- cosmetic. Only the server's copy decides that the backpack is really empty.
-        if pollen <= 0 then
-            if os.clock() < nextServerCheck then
-                continue
-            end
+        -- Moving off the pad (or a refused press) drops the hive back to Idle
+        if pollen > 0 then
+            self:PressMakeHoney(conv, remote)
+        end
 
+        if pollen <= 0 and os.clock() >= nextServerCheck then
             nextServerCheck = os.clock() + FARM_CONFIG.ConvertServerCheckInterval
 
-            local server = self:GetServerStats()
-            local serverPollen = server and tonumber(server.Pollen)
-            if serverPollen == nil or serverPollen <= 0 then
-                return true
+            local confirmed = self:GetServerPollenAndHoney()
+            if confirmed ~= nil and confirmed <= 0 then
+                break
             end
 
-            pollen = serverPollen
+            if confirmed ~= nil then
+                pollen = confirmed
+            end
         end
 
         if pollen < lastPollen then
             lastPollen = pollen
             lastProgress = os.clock()
+            stalls = 0
         elseif os.clock() - lastProgress > FARM_CONFIG.ConvertStallTimeout then
-            -- ToggleHoneyMaking is a toggle: retry once in case the first press didn't start it
-            if retried then
-                self:Notify("Convert", "Honey conversion stalled.")
-                return false
+            stalls += 1
+            lastProgress = os.clock()
+
+            if stalls >= FARM_CONFIG.ConvertMaxStalls then
+                return false, ("pollen stuck at %s"):format(FormatNumber(pollen))
             end
 
-            retried = true
-            lastProgress = os.clock()
-            pcall(function()
-                remote:FireServer(GAME.HoneyArgument)
-            end)
-        end
-
-        -- Leaving the pad stops conversion, so hold position
-        local root = self:GetRoot()
-        if root and (root.Position - standAt).Magnitude > 8 then
-            self:TweenTo(standAt)
+            self:Log(("Convert: no progress for %ds (phase %s), checking again"):format(
+                FARM_CONFIG.ConvertStallTimeout,
+                tostring(self:GetHivePhase())
+            ))
         end
     end
+
+    -- Settle: an empty bag isn't the end, the bees are still turning their load into
+    -- honey, and leaving now hands the unconverted part back (seen: 96 of 200).
+    self:SetConversionStage(conv, "bees finishing")
+
+    local settleDeadline = os.clock() + FARM_CONFIG.ConvertSettleMax
+    local lastHoney = self:GetHoney()
+    local stableSince = os.clock()
+
+    while os.clock() < settleDeadline do
+        if self:ShouldStop() then
+            return false, "stopped while settling"
+        end
+
+        if not self:HoldHivePad(standAt) then
+            return false, "character lost while settling"
+        end
+
+        local honey = self:GetHoney()
+        if honey ~= lastHoney then
+            lastHoney = honey
+            stableSince = os.clock()
+        elseif os.clock() - stableSince >= FARM_CONFIG.ConvertHoneyStableTime then
+            break
+        end
+
+        task.wait(0.25)
+    end
+
+    -- Verify with the server
+    self:SetConversionStage(conv, "verifying")
+
+    local finalPollen, finalHoney = self:GetServerPollenAndHoney()
+    if finalPollen == nil then
+        -- No server read available; the client values are the best evidence left
+        finalPollen = self:GetPollen()
+        finalHoney = self:GetHoney()
+    end
+
+    if finalPollen > 0 then
+        return false, ("bag refilled or not converted (%s pollen left)"):format(FormatNumber(finalPollen))
+    end
+
+    conv.Gained = (finalHoney and conv.StartHoney) and (finalHoney - conv.StartHoney) or nil
+    if conv.Gained ~= nil and conv.Gained <= 0 then
+        return false, "pollen gone but no honey received"
+    end
+
+    return true, "verified"
+end
+
+function MainLogic:ConvertHoney(): boolean
+    -- Re-entry guard: one conversion at a time
+    if self.conversion then
+        return false
+    end
+
+    local conv: { [string]: any } = { Stage = "start", StageSince = os.clock(), StartedAt = os.clock(), Presses = 0 }
+    self.conversion = conv
+
+    local ok, success, reason = pcall(self.RunConversion, self, conv)
+    self.conversion = nil
+
+    if not ok then
+        warn("[Denzero] conversion error: " .. tostring(success))
+        success, reason = false, "error"
+    end
+
+    local elapsed = os.clock() - conv.StartedAt
+    self.lastConversion = {
+        Ok = success,
+        Reason = reason,
+        Pollen = conv.StartPollen,
+        Gained = conv.Gained,
+        Seconds = elapsed,
+        At = os.clock(),
+    }
+
+    if success and conv.Gained then
+        self:Log(("Converted %s pollen into +%s honey (%ds)"):format(
+            FormatNumber(conv.StartPollen or 0),
+            FormatNumber(conv.Gained),
+            math.floor(elapsed)
+        ))
+    elseif not success then
+        self:Log("Convert failed: " .. tostring(reason))
+    end
+
+    return success == true
 end
 
 ------------------------------------------------------------------
@@ -1414,8 +1985,218 @@ function MainLogic:RunQuestLoop()
 end
 
 ------------------------------------------------------------------
+-- Quest objectives: work out what the active quests still need and do it
+------------------------------------------------------------------
+function MainLogic:GetQuestsModule(): any
+    if not self.questsModule then
+        self.questsModule = SafeRequire(ReplicatedStorage:FindFirstChild("Quests"))
+    end
+
+    return self.questsModule
+end
+
+-- Incomplete tasks of every active quest, through the game's own Quests module. Its
+-- methods take an implicit self (Quests:Get, Quests:Progress) except ResolveTasks.
+function MainLogic:GetQuestPlan(): { { [string]: any } }
+    if self.questPlan and os.clock() - self.questPlanAt < FARM_CONFIG.QuestPlanInterval then
+        return self.questPlan
+    end
+
+    local plan = {}
+    local Quests = self:GetQuestsModule()
+    local stats = self:GetStats()
+    local active = stats and stats.Quests and stats.Quests.Active
+
+    if type(Quests) == "table" and type(active) == "table" then
+        for _, entry in active do
+            local name = type(entry) == "table" and entry.Name or nil
+
+            if type(name) == "string" then
+                local okDefinition, definition = self:CallAsGame(function()
+                    return Quests:Get(name)
+                end)
+
+                local okTasks, tasks = false, nil
+                if okDefinition and type(definition) == "table" then
+                    okTasks, tasks = self:CallAsGame(Quests.ResolveTasks, definition, stats)
+                end
+
+                local okProgress, progress = self:CallAsGame(function()
+                    return Quests:Progress(name, stats)
+                end)
+
+                if okTasks and type(tasks) == "table" and okProgress and type(progress) == "table" then
+                    for index, taskData in tasks do
+                        local step = progress[index]
+                        if type(taskData) == "table" and type(step) == "table" and (step[1] or 0) < 1 then
+                            table.insert(plan, {
+                                Quest = name,
+                                Task = taskData,
+                                Fraction = step[1] or 0,
+                                Done = step[2],
+                                Goal = step[3],
+                            })
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    self.questPlan = plan
+    self.questPlanAt = os.clock()
+    return plan
+end
+
+-- First task we can act on, in quest order. Task parameters (Zone, Color, MonsterType,
+-- Toy) are the fields the game's own quest definitions use.
+function MainLogic:GetQuestObjective(): { [string]: any }?
+    local settings = self.Settings
+
+    for _, step in self:GetQuestPlan() do
+        local taskData = step.Task
+        local kind = taskData.Type
+        local label = ("%s %d%%"):format(tostring(kind), math.floor(step.Fraction * 100))
+
+        if kind == "Collect Pollen" and settings.QuestFarmPollen then
+            local field = nil
+
+            if type(taskData.Zone) == "string" then
+                -- A specific field: only if we can actually get there
+                if self:IsFieldAccessible(taskData.Zone) then
+                    field = taskData.Zone
+                end
+            elseif type(taskData.Color) == "string" then
+                field = self:BestFieldForColor(taskData.Color)
+            else
+                field = settings.Field or self:GetAccessibleFields()[1]
+            end
+
+            if field then
+                return { Kind = "Field", Field = field, Label = label, Quest = step.Quest }
+            end
+        elseif (kind == "Collect Tokens" or kind == "Convert Pollen" or kind == "Make Honey") and settings.QuestFarmPollen then
+            local field = settings.Field or self:GetAccessibleFields()[1]
+            if field then
+                return { Kind = "Field", Field = field, Label = label, Quest = step.Quest }
+            end
+        elseif kind == "Defeat Monsters" and settings.QuestFarmMobs then
+            local wanted = {}
+            if type(taskData.MonsterType) == "string" then
+                wanted[taskData.MonsterType] = true
+            end
+            if type(taskData.MonsterTypes) == "table" then
+                for _, monsterType in taskData.MonsterTypes do
+                    wanted[tostring(monsterType)] = true
+                end
+            end
+
+            local spawner = self:NextReadySpawner(wanted)
+            if spawner then
+                return { Kind = "Mob", Spawner = spawner, Label = label, Quest = step.Quest }
+            end
+        elseif kind == "Use Toy" and settings.QuestUseToys and type(taskData.Toy) == "string" then
+            local toys = workspace:FindFirstChild("Toys")
+            local toy = toys and toys:FindFirstChild(taskData.Toy)
+            local stats = self:GetStats()
+
+            if toy and stats and toy:FindFirstChild("Platform") and self:IsToyReady(toy, stats) then
+                return { Kind = "Toy", Toy = toy, Label = label, Quest = step.Quest }
+            end
+        elseif kind == "Defeat Puffshrooms" and settings.QuestFarmPuffshrooms then
+            local happenings = workspace:FindFirstChild("Happenings")
+            local target, field, zone = self:FindEventTarget(happenings and happenings:FindFirstChild("Puffshrooms"), {}, nil)
+
+            if target then
+                return { Kind = "Event", Target = target, Field = field, Zone = zone, Label = label, Quest = step.Quest }
+            end
+        end
+    end
+
+    return nil
+end
+
+function MainLogic:GetQuestSummary(): string
+    local plan = self:GetQuestPlan()
+    if #plan == 0 then
+        return "No unfinished quest tasks."
+    end
+
+    local lines = {}
+    for index, step in plan do
+        if index > 6 then
+            table.insert(lines, ("...and %d more"):format(#plan - 6))
+            break
+        end
+
+        local description = step.Task.Description
+        if type(description) ~= "string" then
+            description = tostring(step.Task.Type)
+        end
+
+        table.insert(lines, ("%s: %s (%d%%)"):format(step.Quest, description, math.floor(step.Fraction * 100)))
+    end
+
+    return table.concat(lines, "\n")
+end
+
+------------------------------------------------------------------
 -- Planters
 ------------------------------------------------------------------
+-- Catalogue built from game data, as EggTypes builds it: for each name in
+-- PlanterTypes.INVENTORY_ORDER the inventory item is `name .. "Planter"`, and that
+-- EggTypes entry's PlayerActive is the active fired through PlayerActivesCommand.
+-- Verified live: "Red Clay" -> item "Red ClayPlanter" -> active "Red Clay Planter".
+function MainLogic:GetPlanterCatalog(): { { [string]: any } }
+    if self.planterCatalog then
+        return self.planterCatalog
+    end
+
+    local catalog = {}
+    local planterTypes = self:RequireGame("PlanterTypes")
+    local eggTypes = self:RequireGame("EggTypes")
+
+    if type(planterTypes) == "table" and type(planterTypes.INVENTORY_ORDER) == "table" and type(eggTypes) == "table" then
+        for _, typeName in planterTypes.INVENTORY_ORDER do
+            local itemType = typeName .. "Planter"
+            local okDef, definition = pcall(planterTypes.Get, typeName)
+            local okEgg, egg = pcall(eggTypes.Get, itemType)
+            local active = okEgg and type(egg) == "table" and egg.PlayerActive
+
+            if okDef and type(definition) == "table" and type(active) == "table" and type(active.Name) == "string" then
+                table.insert(catalog, {
+                    Name = active.Name,
+                    TypeName = typeName,
+                    ItemType = itemType,
+                    Definition = definition,
+                    MaxGrowth = tonumber(definition.MaxGrowth) or 0,
+                    Capacity = tonumber(definition.PollenCapacity) or 0,
+                    Reusable = definition.Reusable == true,
+                })
+            end
+        end
+    end
+
+    -- Biggest pollen capacity first: the game's own tiering of planters
+    table.sort(catalog, function(a, b)
+        return a.Capacity > b.Capacity
+    end)
+
+    if #catalog > 0 then
+        self.planterCatalog = catalog
+    end
+
+    return catalog
+end
+
+function MainLogic:GetPlanterNames(): { string }
+    local names = {}
+    for _, info in self:GetPlanterCatalog() do
+        table.insert(names, info.Name)
+    end
+    return names
+end
+
 -- LocalPlanters keeps every loaded planter in a table that PromptCollect closes over
 function MainLogic:GetPlanterTable(): { [any]: any }?
     if not Executor.GetUpvalues then
@@ -1423,7 +2204,7 @@ function MainLogic:GetPlanterTable(): { [any]: any }?
     end
 
     if not self.localPlanters then
-        self.localPlanters = SafeRequire(ReplicatedStorage:FindFirstChild("LocalPlanters"))
+        self.localPlanters = self:RequireGame("LocalPlanters")
     end
 
     local module = self.localPlanters
@@ -1441,59 +2222,1372 @@ function MainLogic:GetPlanterTable(): { [any]: any }?
     return nil
 end
 
-function MainLogic:NextReadyPlanter(): (any, { [string]: any }?)
+-- Our planters that are still in the world
+function MainLogic:GetMyPlanters(): { { [string]: any } }
+    local list = {}
     local planters = self:GetPlanterTable()
     if not planters then
-        return nil, nil
+        return list
     end
 
+    for id, planter in planters do
+        if type(planter) == "table" and planter.IsMine == true and planter.Active and typeof(planter.Pos) == "Vector3" then
+            table.insert(list, {
+                Id = id,
+                Planter = planter,
+                Type = planter.Type,
+                Growth = tonumber(planter.GrowthPercent) or 0,
+                Pos = planter.Pos,
+                Field = self:FindFieldAt(planter.Pos),
+            })
+        end
+    end
+
+    return list
+end
+
+function MainLogic:NextReadyPlanter(): (any, { [string]: any }?)
     local threshold = self.Settings.PlanterGrowth / 100
 
-    for id, planter in planters do
-        if type(planter) == "table"
-            and planter.IsMine == true
-            and planter.Active
-            and not planter.Collected
-            and type(planter.GrowthPercent) == "number"
-            and planter.GrowthPercent >= threshold
-            and typeof(planter.Pos) == "Vector3"
-            and os.clock() >= (self.planterRetryAt[id] or 0)
-        then
-            return id, planter
+    for _, entry in self:GetMyPlanters() do
+        local planter = entry.Planter
+        if not planter.Collected and entry.Growth >= threshold and os.clock() >= (self.planterRetryAt[entry.Id] or 0) then
+            return entry.Id, planter
         end
     end
 
     return nil, nil
 end
 
-function MainLogic:CollectPlanter(id: any, planter: { [string]: any })
+-- True once the planter is gone from the world (PlanterModelUnload) or flagged collected
+local function PlanterIsGone(planter: { [string]: any }): boolean
+    return not planter.Active
+end
+
+function MainLogic:CollectPlanter(id: any, planter: { [string]: any }): boolean
     self.planterRetryAt[id] = os.clock() + FARM_CONFIG.PlanterRetryCooldown
 
     local remote = GetEvent(GAME.Remotes.PlanterCollect)
     if not remote then
-        return
+        self:WarnOnce("noplantercollect", "Planters", GAME.Remotes.PlanterCollect .. " remote is missing.")
+        return false
     end
 
+    -- LocalPlanters only offers the harvest within 12 studs, so stand next to it
     if not self:GoTo(planter.Pos) then
-        return
+        return false
+    end
+
+    local root = self:GetRoot()
+    if not root or (root.Position - planter.Pos).Magnitude > FARM_CONFIG.PlanterCollectRadius + 4 then
+        self:WalkTo(planter.Pos, 4)
     end
 
     task.wait(FARM_CONFIG.ActivateSettleDelay)
 
     pcall(function()
-        remote:FireServer(id)
+        (remote :: RemoteEvent):FireServer(id)
     end)
 
-    -- Same bookkeeping LocalPlanters.PromptCollect does before firing
-    planter.Collected = true
-
-    if self.Settings.CollectTokens then
-        local deadline = os.clock() + 4
-        repeat
-            local picked = self:CollectNearestToken(nil, 25)
-            task.wait()
-        until not picked or os.clock() >= deadline
+    local deadline = os.clock() + FARM_CONFIG.PlanterCollectTimeout
+    while os.clock() < deadline and not PlanterIsGone(planter) do
+        task.wait(0.2)
     end
+
+    local collected = PlanterIsGone(planter)
+    if collected then
+        -- Same bookkeeping LocalPlanters.PromptCollect does
+        planter.Collected = true
+        self:Log(("Harvested %s planter"):format(tostring(planter.Type)))
+
+        if self.Settings.CollectTokens then
+            local sweepDeadline = os.clock() + 4
+            repeat
+                local picked = self:CollectNearestToken(nil, 25)
+                task.wait()
+            until not picked or os.clock() >= sweepDeadline
+        end
+    else
+        self:Log(("Harvest of %s planter not confirmed; retrying in %ds"):format(
+            tostring(planter.Type),
+            FARM_CONFIG.PlanterRetryCooldown
+        ))
+    end
+
+    return collected
+end
+
+-- Fields worth growing a planter in, scored by the planter's own growth and pollen
+-- multipliers against the field's colour mix, biased toward the hive's colour
+function MainLogic:ScorePlanterField(info: { [string]: any }, fieldName: string, hiveColor: string?): number
+    local zone = self:GetFieldPart(fieldName)
+    if not zone then
+        return -1
+    end
+
+    local definition = info.Definition
+    local growth = definition.GrowthMultipliers or {}
+    local pollen = definition.PollenMultipliers or {}
+    local growthColors = growth.Colors or {}
+    local pollenColors = pollen.Colors or {}
+
+    local growthScore, pollenScore, total = 0, 0, 0
+    local shares = {}
+
+    for _, color in MainLogic.PollenColors do
+        local value = zone:FindFirstChild(color)
+        local share = (value and value:IsA("NumberValue")) and value.Value or 0
+        shares[color] = share
+        total += share
+        growthScore += share * (tonumber(growthColors[color]) or 1)
+        pollenScore += share * (tonumber(pollenColors[color]) or 1)
+    end
+
+    if total <= 0 then
+        growthScore, pollenScore, total = 1, 1, 1
+    end
+
+    local zoneGrowth = type(growth.Zones) == "table" and tonumber(growth.Zones[fieldName]) or 1
+    local zonePollen = type(pollen.Zones) == "table" and tonumber(pollen.Zones[fieldName]) or 1
+
+    local score = (growthScore / total) * zoneGrowth * (pollenScore / total) * zonePollen
+
+    if hiveColor and shares[hiveColor] then
+        score *= 1 + shares[hiveColor] / total
+    end
+
+    return score
+end
+
+function MainLogic:GetPlanterLimit(): number
+    local limit = math.clamp(math.floor(self.Settings.MaxPlanters or 0), 0, FARM_CONFIG.MaxPlantersCap)
+    if self.planterCapDetected then
+        limit = math.min(limit, self.planterCapDetected)
+    end
+    return limit
+end
+
+-- The next planter to put down and where, or nil when nothing should be placed
+function MainLogic:NextPlanterPlacement(): ({ [string]: any }?, string?)
+    local stats = self:GetStats()
+    if not stats or type(stats.Eggs) ~= "table" then
+        return nil, nil
+    end
+
+    local mine = self:GetMyPlanters()
+    if #mine >= self:GetPlanterLimit() then
+        return nil, nil
+    end
+
+    -- One planter per field, so harvests and placements never target the same spot
+    local occupied = {}
+    for _, entry in mine do
+        if entry.Field then
+            occupied[entry.Field] = true
+        end
+    end
+
+    local allowedTypes = self.Settings.PlanterTypes
+    local allowedFields = self.Settings.PlanterFields
+    local hiveColor = self.progress and self.progress.HiveColor or nil
+
+    for _, info in self:GetPlanterCatalog() do
+        local owned = tonumber(stats.Eggs[info.ItemType]) or 0
+
+        if owned > 0
+            and (IsEmptySet(allowedTypes) or allowedTypes[info.Name])
+            and os.clock() >= (self.planterPlaceRetryAt[info.Name] or 0)
+        then
+            local bestField, bestScore = nil, -1
+
+            for _, fieldName in self:GetAccessibleFields() do
+                if not occupied[fieldName] and (IsEmptySet(allowedFields) or allowedFields[fieldName]) then
+                    local score = self:ScorePlanterField(info, fieldName, hiveColor)
+                    if score > bestScore then
+                        bestField, bestScore = fieldName, score
+                    end
+                end
+            end
+
+            if bestField then
+                return info, bestField
+            end
+        end
+    end
+
+    return nil, nil
+end
+
+function MainLogic:PlacePlanter(info: { [string]: any }, fieldName: string): boolean
+    self.planterPlaceRetryAt[info.Name] = os.clock() + FARM_CONFIG.PlanterPlaceCooldown
+
+    local remote = GetEvent(GAME.Remotes.PlayerActives)
+    if not remote then
+        self:WarnOnce("noplayeractives", "Planters", GAME.Remotes.PlayerActives .. " remote is missing.")
+        return false
+    end
+
+    local surface, zone = self:GetFieldSurface(fieldName)
+    if not surface or not zone then
+        return false
+    end
+
+    -- Travel in, then walk a little so we stand on flowers rather than hover
+    local root = self:GetRoot()
+    if root and not self:IsInsideZone(zone, root.Position, 0) then
+        if not self:TweenTo(surface + Vector3.new(0, FARM_CONFIG.TweenHeight, 0)) then
+            return false
+        end
+    end
+    self:WalkTo(surface, 3)
+
+    root = self:GetRoot()
+    if not root or not self:IsInsideZone(zone, root.Position, 0) then
+        self:Log(("Planter: couldn't stand inside %s"):format(fieldName))
+        return false
+    end
+
+    local before = {}
+    local countBefore = 0
+    for _, entry in self:GetMyPlanters() do
+        before[entry.Id] = true
+        countBefore += 1
+    end
+
+    task.wait(FARM_CONFIG.ActivateSettleDelay)
+
+    pcall(function()
+        (remote :: RemoteEvent):FireServer({ Name = info.Name })
+    end)
+
+    local deadline = os.clock() + FARM_CONFIG.PlanterPlaceTimeout
+    while os.clock() < deadline do
+        for _, entry in self:GetMyPlanters() do
+            if not before[entry.Id] then
+                self:Log(("Placed %s in %s"):format(info.Name, fieldName))
+                self:RefreshStatCache()
+                return true
+            end
+        end
+
+        task.wait(0.25)
+    end
+
+    -- Refused while we already had planters out: treat the current count as the server's cap
+    if countBefore > 0 then
+        self.planterCapDetected = countBefore
+        self:Log(("Planter placement refused with %d out; limiting to %d"):format(countBefore, countBefore))
+    else
+        self:Log(("Placing %s in %s was not confirmed"):format(info.Name, fieldName))
+    end
+
+    return false
+end
+
+function MainLogic:GetPlanterSummary(): string
+    local lines = {}
+    local mine = self:GetMyPlanters()
+
+    if not Executor.GetUpvalues then
+        return "This executor has no getupvalues, so planters can't be read."
+    end
+
+    for _, entry in mine do
+        table.insert(lines, ("%s in %s: %.1f%%"):format(
+            tostring(entry.Type),
+            entry.Field or "?",
+            entry.Growth * 100
+        ))
+    end
+
+    if #lines == 0 then
+        table.insert(lines, "No planters out.")
+    end
+
+    local stats = self:GetStats()
+    if stats and type(stats.Eggs) == "table" then
+        local owned = {}
+        for _, info in self:GetPlanterCatalog() do
+            local count = tonumber(stats.Eggs[info.ItemType]) or 0
+            if count > 0 then
+                table.insert(owned, ("%s x%d"):format(info.Name, count))
+            end
+        end
+        table.insert(lines, "Owned: " .. (#owned > 0 and table.concat(owned, ", ") or "none"))
+    end
+
+    table.insert(lines, ("Limit: %d%s"):format(self:GetPlanterLimit(), self.planterCapDetected and " (server refused more)" or ""))
+
+    return table.concat(lines, "\n")
+end
+
+------------------------------------------------------------------
+-- Progression: tracking
+------------------------------------------------------------------
+-- Every cost, ownership and requirement check goes through the game's own ItemPackages,
+-- StatReqs, Accessories, Collectors and BeeTypes modules, so nothing here hardcodes a
+-- price. Verified live on place 1537690962: Basic Egg 2,500 (rising per egg bought),
+-- Hive Slot 3,000,000 (ItemPackages.HiveSlot.hiveSlotCost), hive grid 5 x 10.
+
+-- How strongly each kind of goal is preferred: a goal's honey cost is divided by its
+-- weight before goals are compared. Uncalibrated starting points.
+local GOAL_WEIGHTS = {
+    Bee = 2.0, -- an extra bee raises every source of pollen at once
+    Container = 1.5, -- backpack capacity: fewer trips to the hive
+    Collector = 1.2,
+    HiveSlot = 1.0,
+    Gear = 1.0, -- other accessory slots
+}
+
+-- Hatchable eggs tried best first; anything else with TrueEgg set is tried after these
+local EGG_PREFERENCE = { "Mythic", "Diamond", "Gold", "Silver", "Basic" }
+
+-- workspace.Shops: every item with its pack, built once (the shops are static)
+function MainLogic:GetShopCatalog(): { { [string]: any } }
+    if self.shopCatalog then
+        return self.shopCatalog
+    end
+
+    local catalog = {}
+    local shops = workspace:FindFirstChild("Shops")
+    if not shops then
+        return catalog
+    end
+
+    local placeType = "Main"
+    local placeInfo = ReplicatedFirst:FindFirstChild("PlaceInfo")
+    if placeInfo then
+        local ok, info = self:CallAsGame(require, placeInfo)
+        if ok and type(info) == "table" and type(info.PlaceType) == "string" then
+            placeType = info.PlaceType
+        end
+    end
+
+    for _, shop in shops:GetChildren() do
+        -- Same filter Activatables.Shops.Search uses
+        local shopPlace = shop:FindFirstChild("PlaceType")
+        local items = shop:FindFirstChild("Items")
+
+        if items and (not shopPlace or shopPlace.Value == placeType) then
+            for _, item in items:GetChildren() do
+                local category = item:FindFirstChild("ItemCategory")
+                local itemType = item:FindFirstChild("ItemType")
+                local amount = item:FindFirstChild("ItemAmount")
+
+                if category and itemType and category.Value ~= "" and itemType.Value ~= "" then
+                    table.insert(catalog, {
+                        Shop = shop,
+                        Item = item,
+                        Pack = {
+                            Category = category.Value,
+                            Type = itemType.Value,
+                            Amount = amount and amount.Value or nil,
+                        },
+                    })
+                end
+            end
+        end
+    end
+
+    if #catalog > 0 then
+        self.shopCatalog = catalog
+    end
+
+    return catalog
+end
+
+function MainLogic:FindShopEntry(category: string, itemType: string, amount: number?): { [string]: any }?
+    for _, entry in self:GetShopCatalog() do
+        local pack = entry.Pack
+        if pack.Category == category and pack.Type == itemType and (amount == nil or pack.Amount == amount) then
+            return entry
+        end
+    end
+
+    return nil
+end
+
+-- Where to stand so the game counts us as inside the shop (Activatables.Shops.Search:
+-- inside the Floor part's box up to 14 studs above it, or inside the Terrain part)
+function MainLogic:GetShopStandPosition(entry: { [string]: any }): Vector3?
+    local shop = entry.Shop
+    local floor = shop:FindFirstChild("Floor")
+    local floorPart = floor and (if floor:IsA("ObjectValue") then floor.Value else floor)
+
+    if floorPart and floorPart:IsA("BasePart") then
+        return GetTopSurface(floorPart) + Vector3.new(0, 3, 0)
+    end
+
+    local terrain = shop:FindFirstChild("Terrain")
+    local terrainPart = terrain and (if terrain:IsA("ObjectValue") then terrain.Value else terrain)
+    if terrainPart and terrainPart:IsA("BasePart") then
+        return terrainPart.Position
+    end
+
+    local item = entry.Item
+    if item and item:IsA("BasePart") then
+        return item.Position
+    end
+
+    return nil
+end
+
+-- Everything that needs the game's modules, in one pass at the game's identity. Pure reads,
+-- no yields: CallAsGame gives up after 3 seconds.
+local function EvaluateWithGameModules(stats: { [string]: any }, catalog: { { [string]: any } }): { [string]: any }
+    local RS: any = game:GetService("ReplicatedStorage")
+    local requireModule: any = require
+    local ItemPackages = requireModule(RS.ItemPackages)
+    local StatReqs = requireModule(RS.StatReqs)
+    local Accessories = requireModule(RS.Accessories)
+    local Collectors = requireModule(RS.Collectors)
+    local BeeTypes = requireModule(RS.BeeTypes)
+    local BeeStats = requireModule(RS.BeeStats)
+    local EggTypes = requireModule(RS.EggTypes)
+    local HoneycombTools = requireModule(RS.HoneycombTools)
+
+    local result = { Items = {}, Bees = {}, EmptyCells = {}, LockedCells = 0, Gear = {}, Eggs = {} }
+
+    -- Hive grid
+    local hive = HoneycombTools.GetLocalPlayerHoneycomb()
+    local cells = hive and hive:FindFirstChild("Cells")
+    local grid = stats.Honeycomb or {}
+    local sizeX, sizeY = HoneycombTools.GetSizeX(), HoneycombTools.GetSizeY()
+    result.HiveFound = cells ~= nil
+
+    for x = 1, sizeX do
+        for y = 1, sizeY do
+            local cell = cells and cells:FindFirstChild(("C%d,%d"):format(x, y))
+            local lockedValue = cell and cell:FindFirstChild("CellLocked")
+            local column = grid["x" .. x]
+            local file = column and column["y" .. y]
+
+            if type(file) == "table" and file.Type then
+                local okDef, definition = pcall(function()
+                    return BeeTypes:Get(file.Type)
+                end)
+                definition = okDef and type(definition) == "table" and definition or {}
+
+                local okGifted, gifted = pcall(BeeStats.HasTrait, file, "Gifted")
+
+                table.insert(result.Bees, {
+                    X = x,
+                    Y = y,
+                    Type = file.Type,
+                    Level = tonumber(file.Lvl) or 1,
+                    Gifted = okGifted and gifted == true,
+                    Rarity = definition.Rarity,
+                    Color = definition.ColorType,
+                    RedBonus = tonumber(definition.RedGatherBonus) or 1,
+                    BlueBonus = tonumber(definition.BlueGatherBonus) or 1,
+                    WhiteBonus = tonumber(definition.WhiteGatherBonus) or 1,
+                })
+            elseif lockedValue and lockedValue.Value then
+                result.LockedCells += 1
+            elseif cell and lockedValue then
+                table.insert(result.EmptyCells, { X = x, Y = y })
+            end
+        end
+    end
+
+    -- Hatchable and feedable items the player owns
+    for itemType, count in stats.Eggs or {} do
+        if type(count) == "number" and count > 0 then
+            local definition = EggTypes.Get(itemType)
+            if type(definition) == "table" then
+                result.Eggs[itemType] = {
+                    Count = count,
+                    TrueEgg = definition.TrueEgg == true,
+                    Treat = tonumber(definition.TreatValue),
+                    Name = definition.DisplayName or itemType,
+                }
+            end
+        end
+    end
+
+    -- Gear: what each owned or equipped item is worth on the game's own price ladder
+    local function GearDef(category: string, itemType: string): { [string]: any }?
+        local ok, definition
+        if category == "Collector" then
+            ok, definition = pcall(Collectors.Get, itemType)
+        else
+            ok, definition = pcall(Accessories.Get, itemType)
+        end
+        return ok and type(definition) == "table" and definition or nil
+    end
+
+    local function SlotOf(category: string, itemType: string): string?
+        if category == "Collector" then
+            return "Collector"
+        end
+        local definition = GearDef(category, itemType)
+        return definition and definition.Slot or nil
+    end
+
+    local equipped = {}
+    if type(stats.EquippedCollector) == "string" then
+        local definition = GearDef("Collector", stats.EquippedCollector)
+        equipped.Collector = { Type = stats.EquippedCollector, Value = definition and tonumber(definition.Cost) or 0 }
+    end
+    for slot, itemType in stats.EquippedAccessories or {} do
+        if type(itemType) == "string" then
+            local definition = GearDef("Accessory", itemType)
+            equipped[slot] = { Type = itemType, Value = definition and tonumber(definition.Cost) or 0 }
+        end
+    end
+    result.Equipped = equipped
+
+    local owned = {}
+    for _, itemType in stats.Collectors or {} do
+        local definition = GearDef("Collector", itemType)
+        table.insert(owned, { Category = "Collector", Type = itemType, Slot = "Collector", Value = definition and tonumber(definition.Cost) or 0 })
+    end
+    for _, itemType in stats.Accessories or {} do
+        local definition = GearDef("Accessory", itemType)
+        if definition and definition.Slot then
+            table.insert(owned, { Category = "Accessory", Type = itemType, Slot = definition.Slot, Value = tonumber(definition.Cost) or 0 })
+        end
+    end
+    result.OwnedGear = owned
+
+    -- Shop items
+    for index, entry in catalog do
+        local pack = entry.Pack
+        local record = { Index = index, Category = pack.Category, Type = pack.Type, Amount = pack.Amount }
+
+        local okCost, cost = pcall(ItemPackages.GetCost, pack, stats)
+        if okCost and type(cost) == "table" then
+            local components = if cost[1] then cost else { cost }
+            local honey = 0
+            local missing = {}
+            local affordable = true
+
+            for _, component in components do
+                if component.Category == "Honey" then
+                    honey += tonumber(component.Amount) or math.huge
+                end
+
+                local okHas, has = pcall(ItemPackages.PlayerHas, component, stats)
+                if not (okHas and has) then
+                    affordable = false
+                    if component.Category ~= "Honey" then
+                        local okTitle, title = pcall(ItemPackages.Title, component, false)
+                        table.insert(missing, okTitle and type(title) == "string" and title or tostring(component.Type))
+                    end
+                end
+            end
+
+            record.Honey = honey
+            record.Missing = missing
+            record.Affordable = affordable
+        end
+
+        local okCan, canPurchase = pcall(ItemPackages.CanPurchase, pack, stats)
+        record.CanPurchase = okCan and canPurchase ~= false
+
+        local okGive, canGive = pcall(ItemPackages.CanGive, pack, stats)
+        record.CanGive = okGive and canGive ~= false
+
+        local okReqs, requirements = pcall(ItemPackages.PurchaseRequirements, pack)
+        if okReqs and requirements then
+            local okCheck, passed = pcall(StatReqs.Check, stats, requirements)
+            record.RequirementsMet = okCheck and passed == true
+            local okDesc, description = pcall(StatReqs.Desc, requirements)
+            record.RequirementsText = okDesc and description or nil
+        else
+            record.RequirementsMet = true
+        end
+
+        local okOwned, ownedAlready = pcall(ItemPackages.PlayerHas, pack, stats)
+        record.Owned = okOwned and ownedAlready == true
+
+        if pack.Category == "Collector" or pack.Category == "Accessory" then
+            record.Slot = SlotOf(pack.Category, pack.Type)
+            local definition = GearDef(pack.Category, pack.Type)
+            record.Value = definition and tonumber(definition.Cost) or record.Honey
+        end
+
+        result.Items[index] = record
+    end
+
+    -- Next bee gate (the gates' own Requirements modules)
+    local gates = workspace:FindFirstChild("Gates")
+    local nextGate = nil
+    if gates then
+        for _, gate in gates:GetChildren() do
+            local bees = tonumber(gate.Name:match("^(%d+) Bee Gate$"))
+            local list = bees and gate:FindFirstChild("Requirements")
+            if list and list:IsA("ModuleScript") then
+                local okList, requirements = pcall(require, list)
+                if okList then
+                    local okCheck, passed = pcall(StatReqs.Check, stats, requirements)
+                    if okCheck and not passed and (nextGate == nil or bees < nextGate.Bees) then
+                        local okDesc, description = pcall(StatReqs.Desc, requirements)
+                        nextGate = { Bees = bees, Text = okDesc and description or nil }
+                    end
+                end
+            end
+        end
+    end
+    result.NextGate = nextGate
+
+    return result
+end
+
+-- Snapshot of where the account stands, refreshed every ProgressionInterval
+function MainLogic:UpdateProgress(force: boolean?): { [string]: any }?
+    if not force and self.progress and os.clock() - self.progressAt < FARM_CONFIG.ProgressionInterval then
+        return self.progress
+    end
+
+    local stats = self:GetStats()
+    if not stats then
+        return self.progress
+    end
+
+    local catalog = self:GetShopCatalog()
+    local ok, evaluation = self:CallAsGame(EvaluateWithGameModules, stats, catalog)
+    if not ok or type(evaluation) ~= "table" then
+        self:WarnOnce("progresseval", "Progression", "Couldn't read progression data: " .. tostring(evaluation))
+        return self.progress
+    end
+
+    local pollen, capacity = self:GetPollen()
+
+    -- The hive's colour: whichever pollen colour its bees gather best
+    local totals = { Red = 0, Blue = 0, White = 0 }
+    local colorCounts = { Red = 0, Blue = 0, None = 0 }
+    local gifted, levelSum = 0, 0
+    for _, bee in evaluation.Bees do
+        totals.Red += bee.RedBonus
+        totals.Blue += bee.BlueBonus
+        totals.White += bee.WhiteBonus
+        local color = bee.Color == "Red" and "Red" or bee.Color == "Blue" and "Blue" or "None"
+        colorCounts[color] += 1
+        if bee.Gifted then
+            gifted += 1
+        end
+        levelSum += bee.Level
+    end
+
+    local hiveColor, best, tie = nil, -1, false
+    for color, total in totals do
+        if total > best then
+            hiveColor, best, tie = color, total, false
+        elseif total == best then
+            tie = true
+        end
+    end
+    if tie then
+        hiveColor = nil
+    end
+
+    local progress = {
+        At = os.clock(),
+        Honey = tonumber(stats.Honey) or 0,
+        Pollen = pollen,
+        Capacity = capacity,
+        UnlockedCells = tonumber(stats.UnlockedCells) or 0,
+        Bees = evaluation.Bees,
+        BeeCount = #evaluation.Bees,
+        EmptyCells = evaluation.EmptyCells,
+        LockedCells = evaluation.LockedCells,
+        HiveFound = evaluation.HiveFound,
+        ColorCounts = colorCounts,
+        Gifted = gifted,
+        AverageLevel = #evaluation.Bees > 0 and levelSum / #evaluation.Bees or 0,
+        HiveColor = hiveColor,
+        Eggs = evaluation.Eggs,
+        Items = evaluation.Items,
+        Equipped = evaluation.Equipped,
+        OwnedGear = evaluation.OwnedGear,
+        NextGate = evaluation.NextGate,
+        Catalog = catalog,
+    }
+
+    if self.Settings.AutoQuests or self.Settings.QuestObjectives then
+        progress.QuestTasks = #self:GetQuestPlan()
+    end
+
+    self.progress = progress
+    self.progressAt = os.clock()
+    return progress
+end
+
+------------------------------------------------------------------
+-- Progression: goals
+------------------------------------------------------------------
+-- A goal: { Id, Kind, Title, Free, Honey, Effective, Blocked?, ... }. Kinds:
+--   Hatch, FeedTreat, Equip            free actions with owned items
+--   BuyEgg, HiveSlot, Gear             honey purchases
+local function GoalWeight(kind: string, slot: string?): number
+    if kind == "BuyEgg" then
+        return GOAL_WEIGHTS.Bee
+    elseif kind == "HiveSlot" then
+        return GOAL_WEIGHTS.HiveSlot
+    elseif slot == "Container" then
+        return GOAL_WEIGHTS.Container
+    elseif slot == "Collector" then
+        return GOAL_WEIGHTS.Collector
+    end
+    return GOAL_WEIGHTS.Gear
+end
+
+function MainLogic:BuildGoals(progress: { [string]: any }): { { [string]: any } }
+    local settings = self.Settings
+    local goals = {}
+
+    local function PaidGoal(kind: string, index: number, title: string, slot: string?)
+        local record = progress.Items[index]
+        local entry = progress.Catalog[index]
+        if not record or not entry or not record.Honey or record.Honey == math.huge then
+            return nil
+        end
+
+        local goal = {
+            Id = ("%s:%s:%s"):format(kind, record.Category, record.Type),
+            Kind = kind,
+            Title = title,
+            Free = false,
+            Honey = record.Honey,
+            Effective = record.Honey / GoalWeight(kind, slot),
+            Entry = entry,
+            Record = record,
+            Slot = slot,
+        }
+
+        if #record.Missing > 0 then
+            goal.Blocked = "needs " .. table.concat(record.Missing, ", ")
+        elseif not record.RequirementsMet then
+            goal.Blocked = record.RequirementsText or "requirements not met"
+        elseif not record.CanPurchase or not record.CanGive then
+            goal.Blocked = "the game won't sell it now"
+        end
+
+        return goal
+    end
+
+    -- Bees: hatch owned eggs first, buy Basic Eggs only when none are owned
+    if settings.ProgressBees and #progress.EmptyCells > 0 then
+        local eggType = nil
+        for _, preferred in EGG_PREFERENCE do
+            local egg = progress.Eggs[preferred]
+            if egg and egg.TrueEgg then
+                eggType = preferred
+                break
+            end
+        end
+        if not eggType then
+            for itemType, egg in progress.Eggs do
+                if egg.TrueEgg then
+                    eggType = itemType
+                    break
+                end
+            end
+        end
+
+        if eggType then
+            local cell = progress.EmptyCells[1]
+            table.insert(goals, {
+                Id = "Hatch:" .. eggType,
+                Kind = "Hatch",
+                Title = ("Hatch a %s"):format(progress.Eggs[eggType].Name),
+                Free = true,
+                Honey = 0,
+                Effective = 0,
+                EggType = eggType,
+                Cell = cell,
+            })
+        else
+            for index, entry in progress.Catalog do
+                if entry.Pack.Category == "Eggs" and entry.Pack.Type == "Basic" and (entry.Pack.Amount or 1) == 1 then
+                    local goal = PaidGoal("BuyEgg", index, "Buy a Basic Egg")
+                    if goal then
+                        table.insert(goals, goal)
+                    end
+                    break
+                end
+            end
+        end
+    end
+
+    if settings.ProgressBees and settings.FeedTreats then
+        local treats = progress.Eggs.Treat
+        if treats and treats.Count > settings.TreatReserve and #progress.Bees > 0 then
+            local lowest = progress.Bees[1]
+            for _, bee in progress.Bees do
+                if bee.Level < lowest.Level then
+                    lowest = bee
+                end
+            end
+
+            table.insert(goals, {
+                Id = "FeedTreat",
+                Kind = "FeedTreat",
+                Title = ("Feed a Treat to %s Bee (Lvl %d)"):format(tostring(lowest.Type), lowest.Level),
+                Free = true,
+                Honey = 0,
+                Effective = 0,
+                Cell = { X = lowest.X, Y = lowest.Y },
+                EggType = "Treat",
+            })
+        end
+    end
+
+    -- Hive slots once every unlocked cell holds a bee
+    if settings.ProgressHiveSlots and progress.HiveFound and #progress.EmptyCells == 0 then
+        for index, entry in progress.Catalog do
+            if entry.Pack.Category == "HiveSlot" and (entry.Pack.Amount or 1) == 1 then
+                local goal = PaidGoal("HiveSlot", index, "Buy a Hive Slot")
+                if goal then
+                    goal.SlotsBefore = progress.UnlockedCells
+                    table.insert(goals, goal)
+                end
+                break
+            end
+        end
+    end
+
+    -- Gear: the next rung up in each slot, on the game's own price ladder
+    local slotsAllowed = settings.GearSlots
+    local function SlotAllowed(slot: string?): boolean
+        return slot ~= nil and (IsEmptySet(slotsAllowed) or slotsAllowed[slot] == true)
+    end
+
+    if settings.AutoEquipGear then
+        local bestOwned = {}
+        for _, item in progress.OwnedGear do
+            local current = bestOwned[item.Slot]
+            if current == nil or item.Value > current.Value then
+                bestOwned[item.Slot] = item
+            end
+        end
+
+        for slot, item in bestOwned do
+            local equipped = progress.Equipped[slot]
+            if SlotAllowed(slot) and (equipped == nil or (item.Value > equipped.Value and item.Type ~= equipped.Type)) then
+                table.insert(goals, {
+                    Id = ("Equip:%s:%s"):format(item.Category, item.Type),
+                    Kind = "Equip",
+                    Title = ("Equip %s"):format(item.Type),
+                    Free = true,
+                    Honey = 0,
+                    Effective = 0,
+                    Pack = { Category = item.Category, Type = item.Type },
+                    Slot = slot,
+                })
+            end
+        end
+    end
+
+    if settings.ProgressGear then
+        local nextRung = {}
+        for index, entry in progress.Catalog do
+            local record = progress.Items[index]
+            if record and GAME.GearCategories[entry.Pack.Category] and SlotAllowed(record.Slot) and not record.Owned then
+                local equipped = progress.Equipped[record.Slot]
+                local equippedValue = equipped and equipped.Value or -1
+
+                -- Also skip rungs at or below gear we own but haven't equipped
+                local ownedBest = -1
+                for _, item in progress.OwnedGear do
+                    if item.Slot == record.Slot and item.Value > ownedBest then
+                        ownedBest = item.Value
+                    end
+                end
+
+                local value = record.Value or record.Honey
+                if value and value > math.max(equippedValue, ownedBest) then
+                    local current = nextRung[record.Slot]
+                    if current == nil or value < current.Value then
+                        nextRung[record.Slot] = { Index = index, Value = value }
+                    end
+                end
+            end
+        end
+
+        for slot, rung in nextRung do
+            local record = progress.Items[rung.Index]
+            local goal = PaidGoal("Gear", rung.Index, ("Buy %s (%s)"):format(record.Type, slot), slot)
+            if goal then
+                table.insert(goals, goal)
+            end
+        end
+    end
+
+    -- Free actions first, then cheapest weighted cost
+    table.sort(goals, function(a, b)
+        if a.Free ~= b.Free then
+            return a.Free
+        end
+        if (a.Blocked ~= nil) ~= (b.Blocked ~= nil) then
+            return a.Blocked == nil
+        end
+        return a.Effective < b.Effective
+    end)
+
+    return goals
+end
+
+function MainLogic:IsGoalSelectable(goal: { [string]: any }): boolean
+    return goal.Blocked == nil and os.clock() >= (self.goalRetryAt[goal.Id] or 0)
+end
+
+-- Keeps the current goal unless it's done, invalid, or something is clearly better
+function MainLogic:SelectGoal(goals: { { [string]: any } }): { [string]: any }?
+    local best = nil
+    for _, goal in goals do
+        if self:IsGoalSelectable(goal) then
+            best = goal
+            break
+        end
+    end
+
+    local current = self.currentGoal
+    if current and best and not best.Free and current.Id ~= best.Id then
+        for _, goal in goals do
+            if goal.Id == current.Id and self:IsGoalSelectable(goal) then
+                if best.Effective >= goal.Effective * FARM_CONFIG.GoalSwitchRatio then
+                    return goal
+                end
+                break
+            end
+        end
+    end
+
+    return best
+end
+
+function MainLogic:RecordGoalFailure(goal: { [string]: any }, reason: string)
+    local failures = (self.goalFailures[goal.Id] or 0) + 1
+    self.goalFailures[goal.Id] = failures
+
+    if failures >= FARM_CONFIG.PurchaseMaxFailures then
+        self.goalRetryAt[goal.Id] = math.huge
+        self:Notify("Progression", ("Giving up on \"%s\" this session: %s"):format(goal.Title, reason))
+    else
+        self.goalRetryAt[goal.Id] = os.clock() + FARM_CONFIG.PurchaseRetryCooldown
+    end
+
+    self:Log(("Goal failed: %s (%s)"):format(goal.Title, reason))
+    self.currentGoal = nil
+end
+
+function MainLogic:CompleteGoal(goal: { [string]: any }, message: string)
+    self.goalFailures[goal.Id] = nil
+    self.goalRetryAt[goal.Id] = nil
+    self.currentGoal = nil
+    self:Log(message)
+
+    -- Bees and gear change field access, capacity and the next goal
+    self.gateCache = nil
+    self.nextFieldRefresh = 0
+    self:RefreshStatCache()
+    self:UpdateProgress(true)
+end
+
+------------------------------------------------------------------
+-- Progression: actions
+------------------------------------------------------------------
+function MainLogic:InvokeItemPackage(action: string, pack: { [string]: any }): (boolean, any)
+    local remote = GetEvent(GAME.Remotes.ItemPackage)
+    if not remote or not remote:IsA("RemoteFunction") then
+        return false, GAME.Remotes.ItemPackage .. " remote is missing"
+    end
+
+    local ok, result = pcall(function()
+        return (remote :: RemoteFunction):InvokeServer(action, pack)
+    end)
+
+    if not ok then
+        return false, tostring(result)
+    end
+
+    return result == true, result
+end
+
+-- Polls the server until `check(serverStats)` passes
+function MainLogic:WaitForServer(check: ({ [string]: any }) -> boolean): boolean
+    local deadline = os.clock() + FARM_CONFIG.PurchaseVerifyTimeout
+    repeat
+        local server = self:GetServerStats()
+        if server and check(server) then
+            return true
+        end
+        task.wait(0.5)
+    until os.clock() >= deadline
+
+    return false
+end
+
+local function ListContains(list: any, value: string): boolean
+    if type(list) ~= "table" then
+        return false
+    end
+    for _, item in list do
+        if item == value then
+            return true
+        end
+    end
+    return false
+end
+
+function MainLogic:EquipGear(pack: { [string]: any }, slot: string?): boolean
+    local ok, info = self:InvokeItemPackage("Equip", pack)
+    if not ok then
+        self:Log(("Equip %s refused: %s"):format(pack.Type, tostring(info)))
+        return false
+    end
+
+    local verified = self:WaitForServer(function(server)
+        if pack.Category == "Collector" then
+            return server.EquippedCollector == pack.Type
+        end
+        local equipped = server.EquippedAccessories
+        return type(equipped) == "table" and slot ~= nil and equipped[slot] == pack.Type
+    end)
+
+    return verified
+end
+
+function MainLogic:BuyGoal(goal: { [string]: any }): boolean
+    local entry = goal.Entry
+    local pack = table.clone(entry.Pack)
+
+    -- Re-check affordability against the server's numbers right before spending
+    local server = self:GetServerStats()
+    if not server then
+        self:RecordGoalFailure(goal, "couldn't read server stats")
+        return false
+    end
+
+    local serverHoney = tonumber(server.Honey) or 0
+    if serverHoney - goal.Honey < (self.Settings.HoneyReserve or 0) then
+        -- Not a failure: the client cache ran ahead. Back off briefly instead of hammering.
+        self.goalRetryAt[goal.Id] = os.clock() + 30
+        self.currentGoal = nil
+        return false
+    end
+
+    local standAt = self:GetShopStandPosition(entry)
+    if not standAt then
+        self:RecordGoalFailure(goal, "shop position unknown")
+        return false
+    end
+
+    self:SetTask(("Progression: travelling to %s"):format(entry.Shop.Name))
+    if not self:TweenTo(standAt) then
+        if not self:ShouldStop() then
+            self:RecordGoalFailure(goal, "couldn't reach " .. entry.Shop.Name)
+        end
+        return false
+    end
+
+    task.wait(FARM_CONFIG.ActivateSettleDelay)
+
+    local before = {
+        Honey = serverHoney,
+        Eggs = table.clone(type(server.Eggs) == "table" and server.Eggs or {}),
+        UnlockedCells = tonumber(server.UnlockedCells) or 0,
+    }
+
+    self:SetTask("Progression: " .. goal.Title)
+    local ok, info = self:InvokeItemPackage("Purchase", pack)
+    if not ok then
+        self:RecordGoalFailure(goal, "purchase refused (" .. tostring(info) .. ")")
+        return false
+    end
+
+    local verified = self:WaitForServer(function(after)
+        if pack.Category == "Accessory" then
+            return ListContains(after.Accessories, pack.Type)
+        elseif pack.Category == "Collector" then
+            return ListContains(after.Collectors, pack.Type)
+        elseif pack.Category == "Eggs" then
+            local eggs = type(after.Eggs) == "table" and after.Eggs or {}
+            return (tonumber(eggs[pack.Type]) or 0) >= (tonumber(before.Eggs[pack.Type]) or 0) + (pack.Amount or 1)
+        elseif pack.Category == "HiveSlot" then
+            return (tonumber(after.UnlockedCells) or 0) > before.UnlockedCells
+        end
+        return (tonumber(after.Honey) or math.huge) < before.Honey
+    end)
+
+    if not verified then
+        self:RecordGoalFailure(goal, "server didn't confirm the purchase")
+        return false
+    end
+
+    self:CompleteGoal(goal, ("Bought %s for %s honey"):format(pack.Type, FormatNumber(goal.Honey)))
+
+    if (pack.Category == "Collector" or pack.Category == "Accessory") and self.Settings.AutoEquipGear then
+        if self:EquipGear(pack, goal.Slot) then
+            self:Log("Equipped " .. pack.Type)
+            self:RefreshStatCache()
+        else
+            self:Log("Bought " .. pack.Type .. " but equipping wasn't confirmed")
+        end
+    end
+
+    return true
+end
+
+-- Hatching and treat feeding: the same call the hive editor makes when an item is dropped
+-- on a cell. The game also tweens to nothing here, so the trip to the hive is for safety.
+function MainLogic:UseItemOnCell(goal: { [string]: any }): boolean
+    local remote = GetEvent(GAME.Remotes.HatchCell)
+    if not remote or not remote:IsA("RemoteFunction") then
+        self:RecordGoalFailure(goal, GAME.Remotes.HatchCell .. " remote is missing")
+        return false
+    end
+
+    local standAt = self:GetHiveStandPosition()
+    if standAt then
+        self:SetTask("Progression: travelling to hive")
+        if not self:TweenTo(standAt) then
+            if not self:ShouldStop() then
+                self:RecordGoalFailure(goal, "couldn't reach the hive")
+            end
+            return false
+        end
+    end
+
+    local cell = goal.Cell
+    self:SetTask("Progression: " .. goal.Title)
+
+    local ok, newCount, success, honeycomb, discovered, eggUses = pcall(function()
+        return (remote :: RemoteFunction):InvokeServer(cell.X, cell.Y, goal.EggType, 1, false, nil)
+    end)
+
+    if not ok or not success then
+        self:RecordGoalFailure(goal, ok and "the game refused" or tostring(newCount))
+        return false
+    end
+
+    -- Mirror the hive editor's cache updates so the client sees the new bee immediately
+    local cache = self:RequireGame("ClientStatCache")
+    if type(cache) == "table" and type(cache.Set) == "function" then
+        self:CallAsGame(function()
+            cache:Set({ "Eggs", goal.EggType }, newCount)
+            if honeycomb ~= nil then
+                cache:Set("Honeycomb", honeycomb)
+            end
+            if discovered ~= nil then
+                cache:Set("DiscoveredBees", discovered)
+            end
+            if eggUses ~= nil then
+                cache:Set({ "Totals", "EggUses" }, eggUses)
+            end
+        end)
+    end
+
+    local gateManager = self:RequireGame("GateManager")
+    if type(gateManager) == "table" and type(gateManager.UpdateGateColors) == "function" then
+        self:CallAsGame(gateManager.UpdateGateColors)
+    end
+
+    if goal.Kind == "Hatch" then
+        local verified = self:WaitForServer(function(server)
+            local column = type(server.Honeycomb) == "table" and server.Honeycomb["x" .. cell.X]
+            local file = type(column) == "table" and column["y" .. cell.Y]
+            return type(file) == "table" and file.Type ~= nil
+        end)
+
+        if not verified then
+            self:RecordGoalFailure(goal, "server shows the cell still empty")
+            return false
+        end
+    end
+
+    self:CompleteGoal(goal, goal.Kind == "Hatch" and ("Hatched a bee at cell %d,%d"):format(cell.X, cell.Y) or goal.Title)
+    return true
+end
+
+function MainLogic:ExecuteGoal(goal: { [string]: any }): boolean
+    if goal.Kind == "Hatch" or goal.Kind == "FeedTreat" then
+        return self:UseItemOnCell(goal)
+    elseif goal.Kind == "Equip" then
+        self:SetTask("Progression: " .. goal.Title)
+        if self:EquipGear(goal.Pack, goal.Slot) then
+            self:CompleteGoal(goal, "Equipped " .. goal.Pack.Type)
+            return true
+        end
+        self:RecordGoalFailure(goal, "equip not confirmed")
+        return false
+    end
+
+    return self:BuyGoal(goal)
+end
+
+-- Scheduler entry. Returns true when it used the character this pass.
+function MainLogic:ProgressionTick(): boolean
+    local progress = self:UpdateProgress(false)
+    if not progress then
+        return false
+    end
+
+    local goals = self:BuildGoals(progress)
+    self.goals = goals
+
+    local goal = self:SelectGoal(goals)
+    if goal and (not self.currentGoal or self.currentGoal.Id ~= goal.Id) then
+        self:Log("New goal: " .. goal.Title)
+    end
+    self.currentGoal = goal
+
+    if not goal then
+        return false
+    end
+
+    if goal.Free then
+        self:ExecuteGoal(goal)
+        return true
+    end
+
+    local reserve = self.Settings.HoneyReserve or 0
+    local honey = progress.Honey
+
+    if goal.Record.Affordable and honey - goal.Honey >= reserve then
+        self:ExecuteGoal(goal)
+        return true
+    end
+
+    -- Pollen in the bag would close the gap: convert now rather than at a full bag
+    if progress.Pollen > 0 and honey + progress.Pollen >= goal.Honey + reserve then
+        self.conversionRequested = true
+    end
+
+    return false
+end
+
+-- Field AutoFarm should use: the unlocked field richest in the colour the hive gathers best
+function MainLogic:GetProgressionField(): string?
+    local settings = self.Settings
+    if not settings.AutoProgression or not settings.ProgressionField then
+        return settings.Field
+    end
+
+    local progress = self.progress
+    local color = progress and progress.HiveColor
+    if color then
+        local field = self:BestFieldForColor(color)
+        if field then
+            return field
+        end
+    end
+
+    return settings.Field
+end
+
+------------------------------------------------------------------
+-- Progression: summaries for the UI
+------------------------------------------------------------------
+function MainLogic:GetGoalSummary(): string
+    local progress = self.progress
+    if not self.Settings.AutoProgression then
+        return "Auto Progression is off."
+    end
+    if not progress then
+        return "Reading progression data..."
+    end
+
+    local lines = {}
+    local goal = self.currentGoal
+
+    if goal then
+        if goal.Free then
+            table.insert(lines, "Now: " .. goal.Title)
+        else
+            local missing = math.max(goal.Honey + (self.Settings.HoneyReserve or 0) - progress.Honey, 0)
+            table.insert(lines, ("Goal: %s for %s honey"):format(goal.Title, FormatNumber(goal.Honey)))
+            if missing > 0 then
+                table.insert(lines, ("Need %s more honey (%d%%)"):format(
+                    FormatNumber(missing),
+                    math.floor(math.clamp(progress.Honey / math.max(goal.Honey, 1), 0, 1) * 100)
+                ))
+            else
+                table.insert(lines, "Affordable: buying on the next pass")
+            end
+        end
+    else
+        table.insert(lines, "No reachable goal right now.")
+    end
+
+    local field = self:GetProgressionField()
+    if field then
+        table.insert(lines, "Farming: " .. field .. (progress.HiveColor and (" (" .. progress.HiveColor:lower() .. " hive)") or ""))
+    end
+
+    -- The rest of the queue, including what's blocked and why
+    local queue = {}
+    for _, other in self.goals or {} do
+        if not goal or other.Id ~= goal.Id then
+            local note
+            if other.Blocked then
+                note = "blocked: " .. other.Blocked
+            elseif (self.goalRetryAt[other.Id] or 0) > os.clock() then
+                note = (self.goalRetryAt[other.Id] == math.huge) and "given up" or "retrying later"
+            elseif other.Free then
+                note = "free"
+            else
+                note = FormatNumber(other.Honey) .. " honey"
+            end
+            table.insert(queue, ("- %s (%s)"):format(other.Title, note))
+            if #queue >= 6 then
+                break
+            end
+        end
+    end
+    if #queue > 0 then
+        table.insert(lines, "Next:")
+        for _, line in queue do
+            table.insert(lines, line)
+        end
+    end
+
+    return table.concat(lines, "\n")
+end
+
+function MainLogic:GetHiveSummary(): string
+    local progress = self.progress
+    if not progress then
+        return "Turn on Auto Progression to read the hive."
+    end
+
+    local counts = progress.ColorCounts
+    local lines = {
+        ("Bees: %d / %d unlocked cells (%d empty, %d locked)"):format(
+            progress.BeeCount,
+            progress.UnlockedCells,
+            #progress.EmptyCells,
+            progress.LockedCells
+        ),
+        ("Colours: %d red, %d blue, %d colorless; %d gifted; avg level %.1f"):format(
+            counts.Red,
+            counts.Blue,
+            counts.None,
+            progress.Gifted,
+            progress.AverageLevel
+        ),
+    }
+
+    if progress.NextGate then
+        table.insert(lines, ("Next zone: %s"):format(progress.NextGate.Text or (progress.NextGate.Bees .. " bees")))
+    end
+
+    local gear = {}
+    for slot, item in progress.Equipped do
+        table.insert(gear, slot .. ": " .. item.Type)
+    end
+    table.sort(gear)
+    if #gear > 0 then
+        table.insert(lines, "Gear: " .. table.concat(gear, ", "))
+    end
+
+    if progress.QuestTasks then
+        table.insert(lines, ("Quest tasks open: %d"):format(progress.QuestTasks))
+    end
+
+    return table.concat(lines, "\n")
 end
 
 ------------------------------------------------------------------
@@ -1517,11 +3611,13 @@ function MainLogic:GetMonsterTypes(): { string }
     return types
 end
 
-function MainLogic:NextReadySpawner(): BasePart?
+-- Nearest ready spawner of the given monster types (default: the Mobs setting)
+function MainLogic:NextReadySpawner(types: { [string]: boolean }?): BasePart?
+    local wanted = types or self.Settings.Mobs
     local spawners = workspace:FindFirstChild("MonsterSpawners")
     local stats = self:GetStats()
     local root = self:GetRoot()
-    if not spawners or not stats or not root or IsEmptySet(self.Settings.Mobs) then
+    if not spawners or not stats or not root or IsEmptySet(wanted) then
         return nil
     end
 
@@ -1541,7 +3637,7 @@ function MainLogic:NextReadySpawner(): BasePart?
         if spawner:IsA("BasePart")
             and monsterType
             and cooldown
-            and self.Settings.Mobs[monsterType.Value]
+            and wanted[monsterType.Value]
             and now - (monsterTimes[spawner.Name] or 0) >= cooldown.Value
             and os.clock() >= (self.mobRetryAt[spawner.Name] or 0)
         then
@@ -1580,8 +3676,17 @@ function MainLogic:HealthFraction(): number
     return humanoid.Health / humanoid.MaxHealth
 end
 
+function MainLogic:FightAllowed(forQuest: boolean?): boolean
+    local settings = self.Settings
+    if forQuest then
+        return settings.QuestObjectives and settings.QuestFarmMobs
+    end
+
+    return settings.AutoMobs
+end
+
 -- Bees fight on their own; the player only has to be there and stay out of reach
-function MainLogic:FightSpawner(spawner: BasePart)
+function MainLogic:FightSpawner(spawner: BasePart, forQuest: boolean?)
     self.mobRetryAt[spawner.Name] = os.clock() + FARM_CONFIG.MobRetryCooldown
 
     if not self:GoTo(spawner.Position) then
@@ -1593,7 +3698,7 @@ function MainLogic:FightSpawner(spawner: BasePart)
     local seenMob = false
     local sidestep = 1 -- which way to turn when terrain blocks the retreat direction
 
-    while os.clock() < deadline and not self:ShouldStop() and self.Settings.AutoMobs do
+    while os.clock() < deadline and not self:ShouldStop() and self:FightAllowed(forQuest) do
         local humanoid = self:GetHumanoid()
         local root = self:GetRoot()
 
@@ -1746,22 +3851,105 @@ function MainLogic:TokenSweepStep(sweep: { [string]: any }): boolean
 end
 
 ------------------------------------------------------------------
--- Scheduler: one job drives the character at a time
+-- Scheduler: the only code that moves the character. Each pass runs the first job that
+-- applies, in priority order, so systems can never issue competing moves:
+--   conversion > planter harvest > progression > planter placement > toys > mobs >
+--   sprout/puffshroom sweeps > quest objectives > AutoFarm
+-- Background loops (quests, dig, webhook, status) only fire remotes or read state.
 ------------------------------------------------------------------
 function MainLogic:IsFarmingEnabled(): boolean
     local settings = self.Settings
-    return settings.AutoFarm or settings.FarmSprouts or settings.FarmPuffshrooms
+    return settings.AutoFarm or settings.FarmSprouts or settings.FarmPuffshrooms or settings.QuestObjectives
+end
+
+-- Whether a conversion is owed. Once owed it stays owed until one is verified complete,
+-- so a failed or interrupted conversion can't hand control back to farming.
+function MainLogic:ShouldConvert(): boolean
+    local settings = self.Settings
+
+    if not settings.ConvertHoney or not (self:IsFarmingEnabled() or settings.AutoProgression) then
+        self.conversionPending = false
+        self.conversionRequested = false
+        self.fullSince = nil
+        return false
+    end
+
+    if self.conversionPending then
+        return true
+    end
+
+    local pollen = self:GetPollen()
+
+    -- Progression wants the honey for a purchase now
+    if self.conversionRequested then
+        if pollen > 0 then
+            return true
+        end
+        self.conversionRequested = false
+    end
+
+    if not self:IsBackpackFull() then
+        self.fullSince = nil
+        return false
+    end
+
+    -- Optional grace period so bees can bring back their last pollen before we leave
+    if settings.WaitBeforeConvert then
+        self.fullSince = self.fullSince or os.clock()
+        return os.clock() - self.fullSince >= settings.ConvertWaitTime
+    end
+
+    return true
+end
+
+function MainLogic:RunConversionJob()
+    self.conversionPending = true
+
+    if os.clock() < self.nextConversionAttempt then
+        self:SetTask("Converting: waiting to retry")
+        task.wait(FARM_CONFIG.IdleDelay)
+        return
+    end
+
+    if self:ConvertHoney() then
+        self.conversionPending = false
+        self.conversionRequested = false
+        self.fullSince = nil
+        -- Honey changed, so goals may now be affordable
+        self.progressAt = 0
+    else
+        self.nextConversionAttempt = os.clock() + FARM_CONFIG.ConvertRetryDelay
+    end
 end
 
 function MainLogic:RunNextJob(): boolean
     local settings = self.Settings
 
-    if self:IsFarmingEnabled() and self:IsBackpackFull() then
-        self:SetTask("Converting honey")
-        if not self:ConvertHoney() then
-            task.wait(FARM_CONFIG.IdleDelay)
-        end
+    if self:ShouldConvert() then
+        self:RunConversionJob()
         return true
+    end
+
+    if settings.AutoPlanters then
+        local id, planter = self:NextReadyPlanter()
+        if id ~= nil and planter then
+            self:SetTask(("Harvesting %s planter"):format(tostring(planter.Type)))
+            self:CollectPlanter(id, planter)
+            return true
+        end
+    end
+
+    if settings.AutoProgression and self:ProgressionTick() then
+        return true
+    end
+
+    if settings.AutoPlacePlanters then
+        local info, fieldName = self:NextPlanterPlacement()
+        if info and fieldName then
+            self:SetTask(("Placing %s in %s"):format(info.Name, fieldName))
+            self:PlacePlanter(info, fieldName)
+            return true
+        end
     end
 
     if settings.AutoToys then
@@ -1769,15 +3957,6 @@ function MainLogic:RunNextJob(): boolean
         if toy then
             self:SetTask("Using " .. toy.Name)
             self:UseToy(toy)
-            return true
-        end
-    end
-
-    if settings.AutoPlanters then
-        local id, planter = self:NextReadyPlanter()
-        if id ~= nil and planter then
-            self:SetTask(("Collecting %s planter"):format(tostring(planter.Type)))
-            self:CollectPlanter(id, planter)
             return true
         end
     end
@@ -1839,15 +4018,47 @@ function MainLogic:RunNextJob(): boolean
         end
     end
 
+    if settings.QuestObjectives then
+        local objective = self:GetQuestObjective()
+        self.questObjective = objective
+
+        if objective then
+            if objective.Kind == "Field" then
+                self:SetTask(("Quest: %s in %s"):format(objective.Label, objective.Field))
+                self:FarmStep(objective.Field)
+                return true
+            elseif objective.Kind == "Mob" then
+                self:SetTask(("Quest: %s at %s"):format(objective.Label, objective.Spawner.Name))
+                self:FightSpawner(objective.Spawner, true)
+                return true
+            elseif objective.Kind == "Toy" then
+                self:SetTask("Quest: using " .. objective.Toy.Name)
+                self:UseToy(objective.Toy)
+                return true
+            elseif objective.Kind == "Event" then
+                self.currentEvent = { Target = objective.Target, Zone = objective.Zone, Sweep = settings.CollectTokens }
+                self:SetTask(("Quest: %s in %s"):format(objective.Label, tostring(objective.Field)))
+                self:EventStep(objective.Target, objective.Zone)
+                return true
+            end
+        end
+    end
+
     if settings.AutoFarm then
-        if not settings.Field then
+        local field = self:GetProgressionField()
+        if not field then
             self:SetTask("AutoFarm: pick a field")
             task.wait(FARM_CONFIG.IdleDelay)
             return true
         end
 
-        self:SetTask("Farming " .. settings.Field)
-        self:FarmStep(settings.Field)
+        local goal = settings.AutoProgression and self.currentGoal
+        if goal and not goal.Free then
+            self:SetTask(("Farming %s for %s"):format(field, goal.Title))
+        else
+            self:SetTask("Farming " .. field)
+        end
+        self:FarmStep(field)
         return true
     end
 
@@ -1959,6 +4170,111 @@ function MainLogic:SetAntiAfk(state: boolean)
     end
 end
 
+------------------------------------------------------------------
+-- Anti-lag (client-only and reversible)
+------------------------------------------------------------------
+function MainLogic:SetDisableRendering(state: boolean)
+    self:Set("DisableRendering", state == true)
+    pcall(function()
+        RunService:Set3dRenderingEnabled(not state)
+    end)
+end
+
+local function IsVisualEffect(instance: Instance): boolean
+    return instance:IsA("ParticleEmitter")
+        or instance:IsA("Trail")
+        or instance:IsA("Beam")
+        or instance:IsA("Smoke")
+        or instance:IsA("Fire")
+        or instance:IsA("Sparkles")
+end
+
+function MainLogic:SetHideParticles(state: boolean)
+    self:Set("HideParticles", state == true)
+
+    if state then
+        local function Hide(instance: Instance)
+            if IsVisualEffect(instance) and self.particleStates[instance] == nil then
+                self.particleStates[instance] = (instance :: any).Enabled
+                pcall(function()
+                    (instance :: any).Enabled = false
+                end)
+            end
+        end
+
+        for _, descendant in workspace:GetDescendants() do
+            Hide(descendant)
+        end
+
+        if not self.antiLagConnections.Particles then
+            self.antiLagConnections.Particles = workspace.DescendantAdded:Connect(Hide)
+        end
+    else
+        if self.antiLagConnections.Particles then
+            self.antiLagConnections.Particles:Disconnect()
+            self.antiLagConnections.Particles = nil
+        end
+
+        for instance, enabled in self.particleStates do
+            if instance.Parent then
+                pcall(function()
+                    (instance :: any).Enabled = enabled
+                end)
+            end
+        end
+
+        table.clear(self.particleStates)
+    end
+end
+
+-- LocalTransparencyModifier only changes what this client draws
+function MainLogic:ApplyOtherPlayersVisibility(hidden: boolean)
+    for _, player in Players:GetPlayers() do
+        if player ~= LocalPlayer and player.Character then
+            for _, descendant in player.Character:GetDescendants() do
+                if descendant:IsA("BasePart") or descendant:IsA("Decal") then
+                    descendant.LocalTransparencyModifier = if hidden then 1 else 0
+                end
+            end
+        end
+    end
+end
+
+function MainLogic:SetHideOtherPlayers(state: boolean)
+    self:Set("HideOtherPlayers", state == true)
+    self:ApplyOtherPlayersVisibility(state == true)
+end
+
+------------------------------------------------------------------
+-- Auto rejoin
+------------------------------------------------------------------
+function MainLogic:SetAutoRejoin(state: boolean)
+    self:Set("AutoRejoin", state == true)
+
+    if state and not self.rejoinConnection then
+        -- The disconnect prompt sets GuiService's error message
+        self.rejoinConnection = GuiService.ErrorMessageChanged:Connect(function(message)
+            if not self.Settings.AutoRejoin or message == "" then
+                return
+            end
+
+            self:Log("Disconnected: " .. message)
+            task.wait(FARM_CONFIG.RejoinDelay)
+
+            if Executor.QueueOnTeleport then
+                pcall(Executor.QueueOnTeleport, REJOIN_LOADER)
+            end
+
+            pcall(function()
+                TeleportService:Teleport(game.PlaceId, LocalPlayer)
+            end)
+        end)
+    elseif not state and self.rejoinConnection then
+        self.rejoinConnection:Disconnect()
+        self.rejoinConnection = nil
+    end
+end
+
 function MainLogic:GetSessionSummary(): { [string]: any }
     local honey = self:GetHoney()
     local pollen, capacity = self:GetPollen()
@@ -2000,9 +4316,87 @@ function MainLogic:RunStatusLoop()
                 table.insert(lines, ("Rate: %s honey/hour"):format(FormatNumber(summary.PerHour)))
             end
 
+            local last = self.lastConversion
+            if self.conversion then
+                table.insert(lines, "Convert: " .. tostring(self.conversion.Stage))
+            elseif self.conversionPending then
+                table.insert(lines, "Convert: owed, retrying")
+            elseif last then
+                table.insert(lines, ("Last convert: %s, %ds ago"):format(
+                    last.Ok and ("+" .. FormatNumber(last.Gained or 0) .. " honey") or ("failed (" .. tostring(last.Reason) .. ")"),
+                    math.floor(os.clock() - last.At)
+                ))
+            end
+
+            if self.Settings.AutoProgression and self.currentGoal then
+                table.insert(lines, "Goal: " .. self.currentGoal.Title)
+            end
+
             pcall(function()
                 paragraph:SetDesc(table.concat(lines, "\n"))
             end)
+        end
+
+        local items = self.UiItems
+
+        local activity = items and items.ActivityParagraph
+        if activity then
+            pcall(function()
+                activity:SetDesc(#self.logLines > 0 and table.concat(self.logLines, "\n") or "Nothing yet.")
+            end)
+        end
+
+        local questParagraph = items and items.QuestStatusParagraph
+        if questParagraph and (self.Settings.QuestObjectives or self.Settings.AutoQuests) then
+            pcall(function()
+                questParagraph:SetDesc(self:GetQuestSummary())
+            end)
+        end
+
+        -- Progression reads game modules, so it refreshes on its own interval even when
+        -- the scheduler is busy elsewhere (e.g. a long conversion)
+        if self.Settings.AutoProgression and not self:ShouldStop() and os.clock() - self.progressAt >= FARM_CONFIG.ProgressionInterval * 2 then
+            self:UpdateProgress(true)
+        end
+
+        local goalParagraph = items and items.GoalParagraph
+        if goalParagraph then
+            pcall(function()
+                goalParagraph:SetDesc(self:GetGoalSummary())
+            end)
+        end
+
+        local hiveParagraph = items and items.HiveParagraph
+        if hiveParagraph and self.progress then
+            pcall(function()
+                hiveParagraph:SetDesc(self:GetHiveSummary())
+            end)
+        end
+
+        local planterParagraph = items and items.PlanterStatusParagraph
+        if planterParagraph and (self.Settings.AutoPlanters or self.Settings.AutoPlacePlanters) then
+            pcall(function()
+                planterParagraph:SetDesc(self:GetPlanterSummary())
+            end)
+        end
+
+        -- Unlocked fields change as bees are added, so keep the dropdown in step
+        if items and items.FieldDropdown and os.clock() >= (self.nextFieldRefresh or 0) then
+            self.nextFieldRefresh = os.clock() + FARM_CONFIG.FieldListRefresh
+
+            local fields = self:GetAccessibleFields()
+            local signature = table.concat(fields, "|")
+            if #fields > 0 and signature ~= self.fieldListShown then
+                self.fieldListShown = signature
+                pcall(function()
+                    items.FieldDropdown:Refresh(fields)
+                end)
+            end
+        end
+
+        -- Players who spawn after the toggle need hiding too
+        if self.Settings.HideOtherPlayers then
+            self:ApplyOtherPlayersVisibility(true)
         end
 
         task.wait(FARM_CONFIG.StatusInterval)
@@ -2098,6 +4492,21 @@ function MainLogic:Destroy()
     if self.afkConnection then
         self.afkConnection:Disconnect()
         self.afkConnection = nil
+    end
+
+    -- Undo every client-side visual change so nothing outlives the script
+    if self.Settings.DisableRendering then
+        self:SetDisableRendering(false)
+    end
+    if self.Settings.HideParticles then
+        self:SetHideParticles(false)
+    end
+    if self.Settings.HideOtherPlayers then
+        self:SetHideOtherPlayers(false)
+    end
+    if self.rejoinConnection then
+        self.rejoinConnection:Disconnect()
+        self.rejoinConnection = nil
     end
 
     local humanoid = self:GetHumanoid()

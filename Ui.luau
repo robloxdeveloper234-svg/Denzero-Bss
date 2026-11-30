@@ -75,6 +75,11 @@ function Ui.Functions.CreateWindow(MainLogic)
         Desc = "Starting...",
     })
 
+    local ActivityParagraph = HomeTab:Paragraph({
+        Title = "Activity",
+        Desc = "Nothing yet.",
+    })
+
     HomeTab:Toggle({
         Title = "Stop Everything",
         Desc = "Pauses every feature without changing its settings",
@@ -102,12 +107,44 @@ function Ui.Functions.CreateWindow(MainLogic)
         Opened = true,
     })
 
+    -- Only fields this account can reach; the logic refreshes the list as bees are added
+    local unlockedFields = MainLogic:GetAccessibleFields()
+    if #unlockedFields == 0 then
+        unlockedFields = MainLogic.Fields
+    end
+
     local FieldDropdown = Track("FieldDropdown", FarmingSection:Dropdown({
         Title = "Field:",
-        Values = MainLogic.Fields,
+        Desc = "Lists the fields your bees have unlocked",
+        Values = unlockedFields,
         Flag = "FieldDropdown",
         Callback = function(selected)
             MainLogic:SelectField(selected)
+        end,
+    }))
+
+    local PatternDropdown = Track("FieldPatternDropdown", FarmingSection:Dropdown({
+        Title = "Pattern:",
+        Values = MainLogic.FieldPatterns,
+        Value = "Snake",
+        Flag = "FieldPatternDropdown",
+        Callback = function(selected)
+            if type(selected) == "string" and selected ~= "" then
+                MainLogic:Set("FieldPattern", selected)
+            end
+        end,
+    }))
+
+    local AreaDropdown = Track("FieldAreaDropdown", FarmingSection:Dropdown({
+        Title = "Field Area:",
+        Desc = "Farm the whole field or only part of it",
+        Values = MainLogic.FieldAreas,
+        Value = "Full",
+        Flag = "FieldAreaDropdown",
+        Callback = function(selected)
+            if type(selected) == "string" and selected ~= "" then
+                MainLogic:Set("FieldArea", selected)
+            end
         end,
     }))
 
@@ -136,6 +173,51 @@ function Ui.Functions.CreateWindow(MainLogic)
         Value = true,
         Callback = function(state)
             MainLogic:Set("CollectTokens", state)
+        end,
+    }))
+
+    local AvoidMobsToggle = Track("AvoidMobsToggle", FarmingSection:Toggle({
+        Title = "Avoid Mobs",
+        Desc = "Moves to the far side of the field when a mob comes close",
+        Flag = "AvoidMobsToggle",
+        Callback = function(state)
+            MainLogic:Set("AvoidMobs", state)
+        end,
+    }))
+
+    ------------------------------------------------------------------
+    -- Convert
+    ------------------------------------------------------------------
+    local ConvertSection = FarmingTab:Section({
+        Title = "Convert Settings",
+    })
+
+    local ConvertHoneyToggle = Track("ConvertHoneyToggle", ConvertSection:Toggle({
+        Title = "Convert Honey",
+        Desc = "Off keeps farming with a full bag",
+        Flag = "ConvertHoneyToggle",
+        Value = true,
+        Callback = function(state)
+            MainLogic:Set("ConvertHoney", state)
+        end,
+    }))
+
+    local WaitBeforeConvertToggle = Track("WaitBeforeConvertToggle", ConvertSection:Toggle({
+        Title = "Wait Before Converting",
+        Desc = "Keeps farming a little once full so bees can bring back their pollen",
+        Flag = "WaitBeforeConvertToggle",
+        Callback = function(state)
+            MainLogic:Set("WaitBeforeConvert", state)
+        end,
+    }))
+
+    local ConvertWaitSlider = Track("ConvertWaitSlider", ConvertSection:Slider({
+        Title = "Time To Wait (seconds)",
+        Flag = "ConvertWaitSlider",
+        Value = { Min = 1, Max = 60, Default = 15 },
+        Step = 1,
+        Callback = function(value)
+            MainLogic:Set("ConvertWaitTime", value)
         end,
     }))
 
@@ -447,6 +529,80 @@ function Ui.Functions.CreateWindow(MainLogic)
         end,
     }))
 
+    local ObjectiveSection = QuestTab:Section({
+        Title = "Quest Objectives",
+        Opened = true,
+    })
+
+    local QuestObjectivesToggle = Track("QuestObjectivesToggle", ObjectiveSection:Toggle({
+        Title = "Do Quest Objectives",
+        Desc = "Reads what your active quests still need and does it, ahead of normal AutoFarm",
+        Flag = "QuestObjectivesToggle",
+        Callback = function(state)
+            MainLogic:Set("QuestObjectives", state)
+        end,
+    }))
+
+    local QuestFarmPollenToggle = Track("QuestFarmPollenToggle", ObjectiveSection:Toggle({
+        Title = "Farm Pollen",
+        Desc = "Pollen, token and honey tasks; picks the quest's field or the best field of its colour",
+        Flag = "QuestFarmPollenToggle",
+        Value = true,
+        Callback = function(state)
+            MainLogic:Set("QuestFarmPollen", state)
+        end,
+    }))
+
+    local QuestFarmMobsToggle = Track("QuestFarmMobsToggle", ObjectiveSection:Toggle({
+        Title = "Farm Mobs",
+        Desc = "Defeat-monster tasks; uses the same retreat-on-low-health fighting as Combat",
+        Flag = "QuestFarmMobsToggle",
+        Callback = function(state)
+            MainLogic:Set("QuestFarmMobs", state)
+        end,
+    }))
+
+    local QuestUseToysToggle = Track("QuestUseToysToggle", ObjectiveSection:Toggle({
+        Title = "Use Toys",
+        Desc = "Use-toy tasks, when the toy's requirements and cooldown allow it",
+        Flag = "QuestUseToysToggle",
+        Callback = function(state)
+            MainLogic:Set("QuestUseToys", state)
+        end,
+    }))
+
+    local QuestFarmPuffshroomsToggle = Track("QuestFarmPuffshroomsToggle", ObjectiveSection:Toggle({
+        Title = "Farm Puffshrooms",
+        Desc = "Defeat-puffshroom tasks",
+        Flag = "QuestFarmPuffshroomsToggle",
+        Callback = function(state)
+            MainLogic:Set("QuestFarmPuffshrooms", state)
+        end,
+    }))
+
+    -- Empty means "work it out": the unlocked field with the highest share of that colour
+    local bestFieldDropdowns = {}
+    for _, color in MainLogic.PollenColors do
+        local flag = "Best" .. color .. "FieldDropdown"
+        bestFieldDropdowns[color] = Track(flag, ObjectiveSection:Dropdown({
+            Title = ("Best %s Field:"):format(color),
+            Desc = "Leave empty to pick the unlocked field with the most " .. color:lower() .. " pollen",
+            Values = unlockedFields,
+            Flag = flag,
+            Callback = function(selected)
+                if type(selected) == "table" then
+                    selected = selected[1]
+                end
+                MainLogic:Set("Best" .. color .. "Field", if type(selected) == "string" and selected ~= "" then selected else nil)
+            end,
+        }))
+    end
+
+    local QuestStatusParagraph = ObjectiveSection:Paragraph({
+        Title = "Quest Progress",
+        Desc = "Turn on Auto Quests or Do Quest Objectives to see progress.",
+    })
+
     ------------------------------------------------------------------
     -- Planters
     ------------------------------------------------------------------
@@ -481,13 +637,192 @@ function Ui.Functions.CreateWindow(MainLogic)
         end,
     }))
 
-    local AutoPlacePlanters = Unavailable(PlanterSection:Dropdown({
-        Title = "Auto Place Planters:",
-        Desc = "Locked: planter active names aren't known on this game build",
-        Flag = "AutoPlacePlantersDropdown",
-        Values = MainLogic.Planters,
-        Multi = true,
+    local AutoPlacePlantersToggle = Track("AutoPlacePlantersToggle", PlanterSection:Toggle({
+        Title = "Auto Place Planters",
+        Desc = "Plants owned planters in the best unlocked fields, one per field, and replants after harvest",
+        Flag = "AutoPlacePlantersToggle",
+        Callback = function(state)
+            MainLogic:Set("AutoPlacePlanters", state)
+        end,
     }))
+
+    -- Read from the game's own planter data; the static list is only a fallback
+    local planterNames = MainLogic:GetPlanterNames()
+    if #planterNames == 0 then
+        planterNames = MainLogic.Planters
+    end
+
+    local AutoPlacePlanters = Track("AutoPlacePlantersDropdown", PlanterSection:Dropdown({
+        Title = "Planters To Place:",
+        Desc = "None selected means any planter you own",
+        Flag = "AutoPlacePlantersDropdown",
+        Values = planterNames,
+        Multi = true,
+        Callback = function(selected)
+            MainLogic:SetMulti("PlanterTypes", selected)
+        end,
+    }))
+
+    local PlanterFieldsDropdown = Track("PlanterFieldsDropdown", PlanterSection:Dropdown({
+        Title = "Planter Fields:",
+        Desc = "None selected means pick the best unlocked field for each planter",
+        Flag = "PlanterFieldsDropdown",
+        Values = MainLogic.Fields,
+        Multi = true,
+        Callback = function(selected)
+            MainLogic:SetMulti("PlanterFields", selected)
+        end,
+    }))
+
+    local MaxPlantersSlider = Track("MaxPlantersSlider", PlanterSection:Slider({
+        Title = "Max Planters Out",
+        Desc = "Lowered automatically if the server refuses another planter",
+        Flag = "MaxPlantersSlider",
+        Value = { Min = 1, Max = 3, Default = 3 },
+        Step = 1,
+        Callback = function(value)
+            MainLogic:Set("MaxPlanters", value)
+        end,
+    }))
+
+    local PlanterStatusParagraph = PlanterSection:Paragraph({
+        Title = "Planter Status",
+        Desc = "Turn on a planter option to see your planters.",
+    })
+
+    ------------------------------------------------------------------
+    -- Progression
+    ------------------------------------------------------------------
+    local ProgressionTab = Window:Tab({
+        Title = "Progression",
+        Desc = "Goal-based bee, hive slot and gear progression",
+        Icon = "lucide:trending-up",
+        ShowTabTitle = true,
+    })
+
+    local ProgressionSection = ProgressionTab:Section({
+        Title = "Progression",
+        Opened = true,
+    })
+
+    local GoalParagraph = ProgressionSection:Paragraph({
+        Title = "Current Goal",
+        Desc = "Auto Progression is off.",
+    })
+
+    local HiveParagraph = ProgressionSection:Paragraph({
+        Title = "Hive & Gear",
+        Desc = "Turn on Auto Progression to read the hive.",
+    })
+
+    local AutoProgressionToggle = Track("AutoProgressionToggle", ProgressionSection:Toggle({
+        Title = "Auto Progression",
+        Desc = "Picks the next goal, saves for it and buys it. Turn on AutoFarm too so it farms the honey",
+        Flag = "AutoProgressionToggle",
+        Callback = function(state)
+            MainLogic:SetAutoProgression(state)
+        end,
+    }))
+
+    local ProgressionFieldToggle = Track("ProgressionFieldToggle", ProgressionSection:Toggle({
+        Title = "Farm Best Field For Hive",
+        Desc = "AutoFarm uses the unlocked field richest in the colour your bees gather best",
+        Flag = "ProgressionFieldToggle",
+        Value = true,
+        Callback = function(state)
+            MainLogic:Set("ProgressionField", state)
+        end,
+    }))
+
+    local ProgressBeesToggle = Track("ProgressBeesToggle", ProgressionSection:Toggle({
+        Title = "Bees: Buy & Hatch Eggs",
+        Desc = "Hatches owned eggs into empty cells, buys Basic Eggs when none are left",
+        Flag = "ProgressBeesToggle",
+        Value = true,
+        Callback = function(state)
+            MainLogic:Set("ProgressBees", state)
+        end,
+    }))
+
+    local ProgressHiveSlotsToggle = Track("ProgressHiveSlotsToggle", ProgressionSection:Toggle({
+        Title = "Buy Hive Slots",
+        Desc = "Only once every unlocked cell holds a bee",
+        Flag = "ProgressHiveSlotsToggle",
+        Value = true,
+        Callback = function(state)
+            MainLogic:Set("ProgressHiveSlots", state)
+        end,
+    }))
+
+    local ProgressGearToggle = Track("ProgressGearToggle", ProgressionSection:Toggle({
+        Title = "Buy Gear",
+        Desc = "Next upgrade per slot; skipped when it needs items you don't have",
+        Flag = "ProgressGearToggle",
+        Value = true,
+        Callback = function(state)
+            MainLogic:Set("ProgressGear", state)
+        end,
+    }))
+
+    local AutoEquipGearToggle = Track("AutoEquipGearToggle", ProgressionSection:Toggle({
+        Title = "Auto Equip Gear",
+        Desc = "Equips the best owned item in each slot",
+        Flag = "AutoEquipGearToggle",
+        Value = true,
+        Callback = function(state)
+            MainLogic:Set("AutoEquipGear", state)
+        end,
+    }))
+
+    local GearSlotsDropdown = Track("GearSlotsDropdown", ProgressionSection:Dropdown({
+        Title = "Gear Slots:",
+        Desc = "None selected means every slot",
+        Flag = "GearSlotsDropdown",
+        Values = { "Collector", "Container", "Belt", "Boots", "Hat", "Right Shoulder", "Left Shoulder", "Right Wing", "Left Wing" },
+        Multi = true,
+        Callback = function(selected)
+            MainLogic:SetMulti("GearSlots", selected)
+        end,
+    }))
+
+    local HoneyReserveInput = Track("HoneyReserveInput", ProgressionSection:Input({
+        Title = "Honey Reserve",
+        Desc = "Purchases never take your honey below this",
+        Placeholder = "0",
+        Flag = "HoneyReserveInput",
+        Callback = function(text)
+            local value = tonumber(type(text) == "string" and text:gsub("[,%s]", "") or nil)
+            MainLogic:Set("HoneyReserve", value and math.max(math.floor(value), 0) or 0)
+        end,
+    }))
+
+    local FeedTreatsToggle = Track("FeedTreatsToggle", ProgressionSection:Toggle({
+        Title = "Feed Spare Treats",
+        Desc = "Feeds owned Treats to your lowest-level bee, keeping the reserve below",
+        Flag = "FeedTreatsToggle",
+        Callback = function(state)
+            MainLogic:Set("FeedTreats", state)
+        end,
+    }))
+
+    local TreatReserveSlider = Track("TreatReserveSlider", ProgressionSection:Slider({
+        Title = "Treats To Keep",
+        Flag = "TreatReserveSlider",
+        Value = { Min = 0, Max = 200, Default = 20 },
+        Step = 5,
+        Callback = function(value)
+            MainLogic:Set("TreatReserve", value)
+        end,
+    }))
+
+    ProgressionSection:Button({
+        Title = "Re-evaluate Goals",
+        Desc = "Rereads the account and retries goals that failed",
+        Callback = function()
+            MainLogic:ReevaluateProgression()
+            Notify("Progression", "Goals re-evaluated.")
+        end,
+    })
 
     ------------------------------------------------------------------
     -- Toys
@@ -642,6 +977,46 @@ function Ui.Functions.CreateWindow(MainLogic)
         end,
     })
 
+    local SessionSection = ConfigTab:Section({
+        Title = "Performance & Session",
+        Opened = true,
+    })
+
+    local DisableRenderingToggle = Track("DisableRenderingToggle", SessionSection:Toggle({
+        Title = "Disable 3D Rendering",
+        Desc = "Blank screen, much lower GPU use; farming keeps running",
+        Flag = "DisableRenderingToggle",
+        Callback = function(state)
+            MainLogic:SetDisableRendering(state)
+        end,
+    }))
+
+    local HideParticlesToggle = Track("HideParticlesToggle", SessionSection:Toggle({
+        Title = "Hide Particles",
+        Desc = "Turns off particle, trail and beam effects on this client",
+        Flag = "HideParticlesToggle",
+        Callback = function(state)
+            MainLogic:SetHideParticles(state)
+        end,
+    }))
+
+    local HideOtherPlayersToggle = Track("HideOtherPlayersToggle", SessionSection:Toggle({
+        Title = "Hide Other Players",
+        Flag = "HideOtherPlayersToggle",
+        Callback = function(state)
+            MainLogic:SetHideOtherPlayers(state)
+        end,
+    }))
+
+    local AutoRejoinToggle = Track("AutoRejoinToggle", SessionSection:Toggle({
+        Title = "Auto Rejoin",
+        Desc = "Rejoins after a disconnect and reloads Denzero (settings start from defaults unless you load a config)",
+        Flag = "AutoRejoinToggle",
+        Callback = function(state)
+            MainLogic:SetAutoRejoin(state)
+        end,
+    }))
+
     ------------------------------------------------------------------
     -- Player
     ------------------------------------------------------------------
@@ -717,6 +1092,24 @@ function Ui.Functions.CreateWindow(MainLogic)
         end,
         Registry = Registry,
         StatusParagraph = StatusParagraph,
+        ActivityParagraph = ActivityParagraph,
+        QuestStatusParagraph = QuestStatusParagraph,
+        PatternDropdown = PatternDropdown,
+        AreaDropdown = AreaDropdown,
+        AvoidMobsToggle = AvoidMobsToggle,
+        ConvertHoneyToggle = ConvertHoneyToggle,
+        WaitBeforeConvertToggle = WaitBeforeConvertToggle,
+        ConvertWaitSlider = ConvertWaitSlider,
+        QuestObjectivesToggle = QuestObjectivesToggle,
+        QuestFarmPollenToggle = QuestFarmPollenToggle,
+        QuestFarmMobsToggle = QuestFarmMobsToggle,
+        QuestUseToysToggle = QuestUseToysToggle,
+        QuestFarmPuffshroomsToggle = QuestFarmPuffshroomsToggle,
+        BestFieldDropdowns = bestFieldDropdowns,
+        DisableRenderingToggle = DisableRenderingToggle,
+        HideParticlesToggle = HideParticlesToggle,
+        HideOtherPlayersToggle = HideOtherPlayersToggle,
+        AutoRejoinToggle = AutoRejoinToggle,
         HomeTab = HomeTab,
         FarmingTab = FarmingTab,
         CombatTab = CombatTab,
@@ -762,6 +1155,23 @@ function Ui.Functions.CreateWindow(MainLogic)
         AutoPlantersToggle = AutoPlantersToggle,
         PlanterGrowthSlider = PlanterGrowthSlider,
         AutoPlacePlanters = AutoPlacePlanters,
+        AutoPlacePlantersToggle = AutoPlacePlantersToggle,
+        PlanterFieldsDropdown = PlanterFieldsDropdown,
+        MaxPlantersSlider = MaxPlantersSlider,
+        PlanterStatusParagraph = PlanterStatusParagraph,
+        ProgressionTab = ProgressionTab,
+        GoalParagraph = GoalParagraph,
+        HiveParagraph = HiveParagraph,
+        AutoProgressionToggle = AutoProgressionToggle,
+        ProgressionFieldToggle = ProgressionFieldToggle,
+        ProgressBeesToggle = ProgressBeesToggle,
+        ProgressHiveSlotsToggle = ProgressHiveSlotsToggle,
+        ProgressGearToggle = ProgressGearToggle,
+        AutoEquipGearToggle = AutoEquipGearToggle,
+        GearSlotsDropdown = GearSlotsDropdown,
+        HoneyReserveInput = HoneyReserveInput,
+        FeedTreatsToggle = FeedTreatsToggle,
+        TreatReserveSlider = TreatReserveSlider,
         AutoToysToggle = AutoToysToggle,
         ToysDropdown = ToysDropdown,
         WebhookUrlInput = WebhookUrlInput,
