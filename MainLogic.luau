@@ -1,3 +1,38 @@
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+-- Minimal signal so there's no external dependency
+local Signal = {}
+Signal.__index = Signal
+
+function Signal.new()
+    return setmetatable({ _handlers = {} }, Signal)
+end
+
+function Signal:Connect(fn)
+    local handler = { fn = fn }
+    table.insert(self._handlers, handler)
+
+    return {
+        Disconnect = function()
+            local index = table.find(self._handlers, handler)
+            if index then
+                table.remove(self._handlers, index)
+            end
+        end,
+    }
+end
+
+function Signal:Fire(...)
+    for _, handler in table.clone(self._handlers) do
+        task.spawn(handler.fn, ...)
+    end
+end
+
+function Signal:Destroy()
+    table.clear(self._handlers)
+end
+
 local MainLogic = {
     Fields = {
         "Dandelion Field",
@@ -43,17 +78,33 @@ local MainLogic = {
         "Blue Clay Planter",
     },
 
+    -- Keys now match the names in Fields
     FieldPositions = {
-        Dandelion = Vector3.new(-32, 4, 222),
-        Mushroom = Vector3.new(-90, 4, 113),
-        Sunflower = Vector3.new(-212, 4, 182),
-        Clover = Vector3.new(153, 34, 198),
+        ["Dandelion Field"] = Vector3.new(-32, 4, 222),
+        ["Mushroom Field"] = Vector3.new(-90, 4, 113),
+        ["Sunflower Field"] = Vector3.new(-212, 4, 182),
+        ["Clover Field"] = Vector3.new(153, 34, 198),
+        -- ["Blueflower Field"] = Vector3.new(?, ?, ?), -- TODO: add position
     },
 }
 
+function MainLogic.new()
+    local self = setmetatable({}, { __index = MainLogic })
+
+    self.StopSignal = Signal.new()
+    self.stopRequested = false
+    self.digThread = nil
+    self.UiItems = nil
+
+    return self
+end
+
+function MainLogic:Init(UiItems)
+    self.UiItems = UiItems
+end
 
 function MainLogic:ShouldStop(): boolean
-    return self.stopRequested
+    return self.stopRequested == true
 end
 
 function MainLogic:StopAll()
@@ -69,56 +120,63 @@ function MainLogic:ResumeAll()
     self.stopRequested = false
 end
 
-function MainLogic.init(UiItems)
-    local self = setmetatable({}, { __index = MainLogic })
-
-    self.StopSignal = Signal.new()
-    self.stopRequested = false
-    self.digThread = nil
-    self.UiItems = UiItems
-
-    return self
-end
-
-function MainLogic:Dig(State: boolean)
-    if State then
-        if self.digThread then
+function MainLogic:Dig(state: boolean)
+    if state then
+        -- Allow restarting if the old thread crashed
+        if self.digThread and coroutine.status(self.digThread) ~= "dead" then
             return
         end
 
         self.digThread = task.spawn(function()
-            while true do
-                while MainLogic:ShouldStop() do
-                    task.wait(0.1)
-                end
+            local event = ReplicatedStorage:WaitForChild("Events"):WaitForChild("ToolCollect")
 
-                task.wait(0.1)
-                if not MainLogic:ShouldStop() then
-                    local Event = game:GetService("ReplicatedStorage").Events.ToolCollect
-                    Event:FireServer()
+            while true do
+                if self:ShouldStop() then
+                    task.wait(0.1)
+                else
+                    event:FireServer()
+                    task.wait(0.1)
                 end
             end
         end)
     elseif self.digThread then
-        task.cancel(self.digThread)
+        pcall(task.cancel, self.digThread)
         self.digThread = nil
     end
 end
 
 function MainLogic:GetHive()
-    for _, v in workspace.Honeycombs:GetChildren() do
-        if v.Owner.Value == game:GetService("Players").LocalPlayer then
-            return v
+    local honeycombs = workspace:FindFirstChild("Honeycombs")
+    if not honeycombs then
+        return nil
+    end
+
+    local localPlayer = Players.LocalPlayer
+
+    for _, hive in honeycombs:GetChildren() do
+        local owner = hive:FindFirstChild("Owner")
+        if owner and owner.Value == localPlayer then
+            return hive
         end
     end
+
+    return nil
 end
 
 function MainLogic:Destroy()
-    MainLogic:StopAll()
+    self:StopAll()
+
     if self.digThread then
-        task.cancel(self.digThread)
+        pcall(task.cancel, self.digThread)
         self.digThread = nil
     end
+
+    if self.StopSignal then
+        self.StopSignal:Destroy()
+        self.StopSignal = nil
+    end
+
+    self.UiItems = nil
 end
 
 return MainLogic
