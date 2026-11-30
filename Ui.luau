@@ -58,13 +58,12 @@ function Ui.Functions.CreateWindow()
         ShowTabTitle = true,
     })
 
-    FarmingTab:Paragraph({
-        Title = "Main Farming Settings",
+    local FarmingSection = FarmingTab:Section({
+        Title = "Farming Settings",
+        Opened = true,
     })
 
-    FarmingTab:Space({ Columns = 1 })
-
-    local FieldDropdown = FarmingTab:Dropdown({
+    local FieldDropdown = FarmingSection:Dropdown({
         Title = "Field:",
         Values = MainLogic.Fields,
         Callback = function(selected)
@@ -74,7 +73,7 @@ function Ui.Functions.CreateWindow()
     })
 
 
-    FarmingTab:Toggle({
+    FarmingSection:Toggle({
         Title = "AutoFarm",
         Callback = function(state)
             --MainLogic.Farm(State)
@@ -82,7 +81,7 @@ function Ui.Functions.CreateWindow()
         end
     })
 
-    FarmingTab:Toggle({
+    FarmingSection:Toggle({
         Title = "AutoDig",
         Callback = function(state)
             MainLogic.Dig(state)
@@ -90,7 +89,7 @@ function Ui.Functions.CreateWindow()
         end
     })
 
-    FarmingTab:Toggle({
+    FarmingSection:Toggle({
         Title = "AutoSprinkler",
         Callback = function(state)
             --MainLogic.Sprinkler(State)
@@ -98,15 +97,11 @@ function Ui.Functions.CreateWindow()
         end
     })
 
-    FarmingTab:Divider()
+    local SproutSection = FarmingTab:Section({
+        Title = "Sprouts"
+    })    
 
-    FarmingTab:Paragraph({
-        Title = "Sprout Settings",
-    })
-    
-    FarmingTab:Space({ Columns = 1 })
-
-    local SproutToggle = FarmingTab:Toggle({
+    local SproutToggle = SproutSection:Toggle({
         Title = "Farm Sprouts",
         Callback = function(state)
             --MainLogic.SproutFarm(State)
@@ -114,7 +109,7 @@ function Ui.Functions.CreateWindow()
         end
     })
 
-    local CollectSproutTokens = FarmingTab:Toggle({
+    local CollectSproutTokens = SproutSection:Toggle({
         Title = "Collect Sprout Tokens",
         Callback = function(state)
             --MainLogic.CollectSproutTokens(State)
@@ -123,7 +118,7 @@ function Ui.Functions.CreateWindow()
     })
     
 
-    local AllowedFieldsForSprouts = FarmingTab:Dropdown({
+    local AllowedFieldsForSprouts = SproutSection:Dropdown({
         Title = "Allowed Fields:",
         Values = MainLogic.Fields,
         Multi = true,
@@ -133,7 +128,7 @@ function Ui.Functions.CreateWindow()
         end
     })
 
-    local AllowedSproutRaritys = FarmingTab:Dropdown({
+    local AllowedSproutRaritys = SproutSection:Dropdown({
         Title = "Sprout Rarity:",
         Values = MainLogic.SproutRaritys,
         Multi = true,
@@ -143,7 +138,7 @@ function Ui.Functions.CreateWindow()
         end
     })
 
-    local SproutPlantToggle = FarmingTab:Toggle({
+    local SproutPlantToggle = SproutSection:Toggle({
         Title = "Auto Plant Sprouts",
         Callback = function(state)
             --MainLogic.PlantSprouts(State)
@@ -151,7 +146,7 @@ function Ui.Functions.CreateWindow()
         end
     })
 
-    local SproutDayToggle = FarmingTab:Toggle({
+    local SproutDayToggle = SproutSection:Toggle({
         Title = "Plant Durring Day Only",
         Callback = function(state)
             --MainLogic.PlantSproutsOnDay(State)
@@ -159,7 +154,7 @@ function Ui.Functions.CreateWindow()
         end
     })
 
-    local SproutNightToggle = FarmingTab:Toggle({
+    local SproutNightToggle = SproutSection:Toggle({
         Title = "Plant Durring Night Only",
         Callback = function(state)
             --MainLogic.PlantSproutsOnNight(State)
@@ -167,7 +162,7 @@ function Ui.Functions.CreateWindow()
         end
     })
 
-    local SproutsToPlant = FarmingTab:Slider({
+    local SproutsToPlant = SproutSection:Slider({
         Title = "Amount of Sprouts to Plant",
         Value = { Min = 0, Max = 100, Default = 0 },
         Step = 1,
@@ -177,7 +172,7 @@ function Ui.Functions.CreateWindow()
         end
     })
 
-    local SproutsLeft = FarmingTab:ProgressBar({
+    local SproutsLeft = SproutSection:ProgressBar({
         Title = "Sprouts Left",
         Desc = "Sprouts remaining to plant...",
         Value = {
@@ -187,15 +182,12 @@ function Ui.Functions.CreateWindow()
         },
     })
 
-    FarmingTab:Divider()
-
-    FarmingTab:Paragraph({
-        Title = "Puffshroom Settings",
+    local PuffshroomSection = FarmingTab:Section({
+        Title = "Puffshrooms"
     })
 
-    FarmingTab:Space({ Columns = 1 })
 
-    local FarmPuffshrooms = FarmingTab:Toggle({
+    local FarmPuffshrooms = PuffshroomSection:Toggle({
         Title = "Farm Puffshrooms",
         Callback = function(state)
             --MainLogic.FarmPuffshrooms(State)
@@ -203,7 +195,7 @@ function Ui.Functions.CreateWindow()
         end
     })
 
-    local HighLevelPriorityPuffshrooms = FarmingTab:Toggle({
+    local HighLevelPriorityPuffshrooms = PuffshroomSection:Toggle({
         Title = "High Level Priority",
         Callback = function(state)
             --MainLogic.HighLevelPriority(State)
@@ -211,7 +203,7 @@ function Ui.Functions.CreateWindow()
         end
     })
 
-    local MinimumLevelPuffshrooms = FarmingTab:Slider({
+    local MinimumLevelPuffshrooms = PuffshroomSection:Slider({
         Title = "Minimum Level",
         Value = { Min = 1, Max = 30, Default = 1 },
         Step = 1,
@@ -221,7 +213,7 @@ function Ui.Functions.CreateWindow()
         end
     })
 
-    local MaximumLevelPuffshrooms = FarmingTab:Slider({
+    local MaximumLevelPuffshrooms = PuffshroomSection:Slider({
         Title = "Maximum Level",
         Value = { Min = 1, Max = 30, Default = 30 },
         Step = 1,
@@ -231,7 +223,7 @@ function Ui.Functions.CreateWindow()
         end
     })
 
-    local MinimumTimePuffshrooms = FarmingTab:Slider({
+    local MinimumTimePuffshrooms = PuffshroomSection:Slider({
         Title = "Minimum Time",
         Value = { Min = 0, Max = 60, Default = 0 },
         Step = 1,
@@ -241,7 +233,7 @@ function Ui.Functions.CreateWindow()
         end
     })
 
-    local MinimumRarityPuffshrooms = FarmingTab:Dropdown({
+    local MinimumRarityPuffshrooms = PuffshroomSection:Dropdown({
         Title = "Puffshroom Rarity:",
         Values = MainLogic.PuffshroomRaritys,
         Multi = true,
@@ -251,7 +243,7 @@ function Ui.Functions.CreateWindow()
         end
     })
 
-    local AllowedFieldsPuffshrooms = FarmingTab:Dropdown({
+    local AllowedFieldsPuffshrooms = PuffshroomSection:Dropdown({
         Title = "Allowed Fields:",
         Values = MainLogic.Fields,
         Multi = true,
@@ -261,7 +253,7 @@ function Ui.Functions.CreateWindow()
         end
     })
 
-    local PriorityFieldsPuffshrooms = FarmingTab:Dropdown({
+    local PriorityFieldsPuffshrooms = PuffshroomSection:Dropdown({
         Title = "Priority Fields:",
         Values = MainLogic.Fields,
         Multi = true,
@@ -271,15 +263,12 @@ function Ui.Functions.CreateWindow()
         end
     })
 
-    FarmingTab:Divider()
-
-    FarmingTab:Paragraph({
-        Title = "Badges",
+    local BadgeSection = FarmingTab:Section({
+        Title = "Badges"
     })
 
-    FarmingTab:Space({ Columns = 1 })
 
-    local BadgeToggle = FarmingTab:Toggle({
+    local BadgeToggle = BadgeSection:Toggle({
         Title = "Farm Badges",
         Callback = function(state)
             --MainLogic.BadgeFarm(State)
@@ -287,7 +276,7 @@ function Ui.Functions.CreateWindow()
         end
     })
 
-    local ClaimBadgesToggle = FarmingTab:Toggle({
+    local ClaimBadgesToggle = BadgeSection:Toggle({
         Title = "Claim Badges",
         Callback = function(state)
             --MainLogic.ClaimBadges(State)
@@ -295,7 +284,7 @@ function Ui.Functions.CreateWindow()
         end
     })
 
-    local AllowedBadges = FarmingTab:Dropdown({
+    local AllowedBadges = BadgeSection:Dropdown({
         Title = "Allowed Badges:",
         Values = MainLogic.Fields,
         Multi = true,
@@ -305,7 +294,7 @@ function Ui.Functions.CreateWindow()
         end
     })
 
-    local BadgePriorities = FarmingTab:Dropdown({
+    local BadgePriorities = BadgeSection:Dropdown({
         Title = "Badge Priorities:",
         Values = MainLogic.Fields,
         Multi = true,
@@ -431,4 +420,4 @@ function Ui.Functions.Notify(Table: {})
     WindUI:Notify(Table)
 end
 
-return Ui
+Ui.Functions.CreateWindow()

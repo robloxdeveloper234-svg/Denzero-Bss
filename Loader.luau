@@ -16,6 +16,7 @@ if env.__Denzero.IsActive then
     task.wait(0.5)
     Ui.Functions.CreateWindow()
     MainLogic.init()
+    
     Ui.Functions.Notify({
         Title = "Reset",
         Content = "The script has been reset because you executed it again.",
