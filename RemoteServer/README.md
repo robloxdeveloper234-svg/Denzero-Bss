@@ -102,7 +102,7 @@ existing command comes back with `"duplicate": true` and nothing new is queued.
 | `pause` | – | Pause; queued tasks are kept |
 | `stop` | – | Pause and cancel every queued task |
 | `set_field` | `field` (name) | Change the selected farming field (must be unlocked) |
-| `set_feature` | `feature`, `enabled` (bool) | Toggle `AutoFarm`, `AutoProgression`, `AutoPlanters`, `AutoPlacePlanters`, `AutoToys`, `AutoMobs`, `AutoQuests`, `QuestObjectives`, `ConvertHoney`, `CollectTokens`, `FarmSprouts`, `FarmPuffshrooms` |
+| `set_feature` | `feature`, `enabled` (bool) | Toggle `AutoFarm`, `AutoProgression`, `AutoPlanters`, `AutoPlacePlanters`, `AutoToys`, `AutoMobs`, `AutoQuests`, `QuestObjectives`, `ConvertHoney`, `CollectTokens`, `FarmSprouts`, `FarmPuffshrooms`, `JumpFromMobs` |
 | `reevaluate_goals` | – | Re-read progression and retry failed goals |
 | `convert_now` | – | Queue a honey conversion |
 | `harvest_planters` | – | Queue harvesting every planter at the harvest threshold |

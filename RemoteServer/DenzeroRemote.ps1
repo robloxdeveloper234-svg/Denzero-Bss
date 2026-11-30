@@ -38,7 +38,7 @@ $CommandTypes = @('start', 'stop', 'pause', 'resume', 'set_field', 'set_feature'
     'reevaluate_goals', 'convert_now', 'harvest_planters', 'run_goal')
 $Features = @('AutoFarm', 'AutoProgression', 'AutoPlanters', 'AutoPlacePlanters', 'AutoToys',
     'AutoMobs', 'AutoQuests', 'QuestObjectives', 'ConvertHoney', 'CollectTokens',
-    'FarmSprouts', 'FarmPuffshrooms')
+    'FarmSprouts', 'FarmPuffshrooms', 'JumpFromMobs')
 $AgentStatuses = @('queued', 'executed', 'failed', 'cancelled', 'rejected')
 $FinalStatuses = @('executed', 'failed', 'cancelled', 'rejected', 'expired')
 

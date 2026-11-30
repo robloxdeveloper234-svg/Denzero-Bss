@@ -159,6 +159,7 @@ local FARM_CONFIG = {
     StatusInterval = 1,
     WebhookCheckInterval = 5,
     AvoidMobRadius = 25, -- while farming, a mob this close sends us to the far side of the field
+    MobJumpInterval = 0.1, -- seconds between mob checks for Jump From Mobs
     QuestPlanInterval = 2, -- seconds between re-reading quest progress
     GateCacheTime = 60, -- seconds to reuse the gate verdicts
     FieldListRefresh = 30, -- seconds between refreshing the unlocked-field dropdown
@@ -217,6 +218,8 @@ local function DefaultSettings()
         FieldPattern = "Snake",
         FieldArea = "Full",
         AvoidMobs = false,
+        JumpFromMobs = true,
+        MobJumpRadius = 40, -- studs; uncalibrated
         ConvertHoney = true,
         WaitBeforeConvert = false,
         ConvertWaitTime = 15,
@@ -547,6 +550,9 @@ function MainLogic:Init(UiItems)
     end)
     self:StartThread("Quests", function()
         self:RunQuestLoop()
+    end)
+    self:StartThread("MobJump", function()
+        self:RunMobJumpLoop()
     end)
     self:StartThread("Player", function()
         self:RunPlayerLoop()
@@ -4317,6 +4323,7 @@ local REMOTE_FEATURES = {
     CollectTokens = "CollectTokensToggle",
     FarmSprouts = "FarmSproutsToggle",
     FarmPuffshrooms = "FarmPuffshroomsToggle",
+    JumpFromMobs = "JumpFromMobsToggle",
 }
 
 -- Numbers the JSON encoder can't represent (inf, nan) become nil
@@ -4667,6 +4674,44 @@ function MainLogic:RunPlayerLoop()
         end
 
         task.wait(FARM_CONFIG.PlayerApplyInterval)
+    end
+end
+
+-- Keeps jumping while any mob is within MobJumpRadius (user-reported: mobs can't land hits
+-- on a jumping player). Only sets Humanoid.Jump, so it never competes with the scheduler's
+-- movement; skipped during tweened travel, where the tween owns the root part.
+function MainLogic:RunMobJumpLoop()
+    while true do
+        local settings = self.Settings
+        local jumped = false
+
+        if settings.JumpFromMobs and not self:ShouldStop() and not self.activeTween then
+            local humanoid = self:GetHumanoid()
+            local root = self:GetRoot()
+
+            if humanoid and root and humanoid.FloorMaterial ~= Enum.Material.Air then
+                local monster = self:FindMonsterNear(root.Position, settings.MobJumpRadius)
+                if monster then
+                    humanoid.Jump = true
+                    jumped = true
+
+                    if not self.mobJumpActive then
+                        self.mobJumpActive = true
+                        self:Log(("Mob nearby (%s): jumping"):format(monster.Name))
+                    end
+                end
+            end
+        end
+
+        if not jumped and self.mobJumpActive then
+            -- Clear only once no mob is near; mid-air passes don't count
+            local root = self:GetRoot()
+            if not root or not self:FindMonsterNear(root.Position, settings.MobJumpRadius) then
+                self.mobJumpActive = false
+            end
+        end
+
+        task.wait(FARM_CONFIG.MobJumpInterval)
     end
 end
 

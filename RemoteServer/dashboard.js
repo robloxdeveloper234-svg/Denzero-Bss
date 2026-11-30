@@ -11,7 +11,7 @@ const FEATURE_LABELS = {
   AutoFarm: 'AutoFarm', AutoProgression: 'Auto Progression', AutoPlanters: 'Harvest planters',
   AutoPlacePlanters: 'Place planters', AutoToys: 'Toys', AutoMobs: 'Mobs', AutoQuests: 'Auto quests',
   QuestObjectives: 'Quest objectives', ConvertHoney: 'Convert honey', CollectTokens: 'Collect tokens',
-  FarmSprouts: 'Sprouts', FarmPuffshrooms: 'Puffshrooms',
+  FarmSprouts: 'Sprouts', FarmPuffshrooms: 'Puffshrooms', JumpFromMobs: 'Jump from mobs',
 };
 
 const COMMAND_LABELS = {

@@ -485,6 +485,26 @@ function Ui.Functions.CreateWindow(MainLogic)
         end,
     }))
 
+    local JumpFromMobsToggle = Track("JumpFromMobsToggle", MobSection:Toggle({
+        Title = "Jump From Mobs",
+        Desc = "Keeps jumping whenever any mob is within the radius below",
+        Flag = "JumpFromMobsToggle",
+        Value = true,
+        Callback = function(state)
+            MainLogic:Set("JumpFromMobs", state)
+        end,
+    }))
+
+    local MobJumpRadiusSlider = Track("MobJumpRadiusSlider", MobSection:Slider({
+        Title = "Jump Radius (studs)",
+        Flag = "MobJumpRadiusSlider",
+        Value = { Min = 10, Max = 100, Default = 40 },
+        Step = 5,
+        Callback = function(value)
+            MainLogic:Set("MobJumpRadius", value)
+        end,
+    }))
+
     local MobTimeoutSlider = Track("MobTimeoutSlider", MobSection:Slider({
         Title = "Fight Timeout (seconds)",
         Flag = "MobTimeoutSlider",
@@ -1211,6 +1231,8 @@ function Ui.Functions.CreateWindow(MainLogic)
         AutoKillMobsToggle = AutoKillMobsToggle,
         MobsDropdown = MobsDropdown,
         MobTimeoutSlider = MobTimeoutSlider,
+        JumpFromMobsToggle = JumpFromMobsToggle,
+        MobJumpRadiusSlider = MobJumpRadiusSlider,
         AutoQuestsToggle = AutoQuestsToggle,
         QuestNPCsDropdown = QuestNPCsDropdown,
         AutoPlantersToggle = AutoPlantersToggle,
