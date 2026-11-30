@@ -150,7 +150,7 @@ function Ui.Functions.CreateWindow(MainLogic)
 
     local AutoFarmToggle = Track("AutoFarmToggle", FarmingSection:Toggle({
         Title = "AutoFarm",
-        Desc = "Walks the field, converts at the hive when full",
+        Desc = "Farms the selected field. Any automation also farms it whenever its task queue is empty",
         Flag = "AutoFarmToggle",
         Callback = function(state)
             MainLogic:Farm(state)
@@ -717,7 +717,7 @@ function Ui.Functions.CreateWindow(MainLogic)
 
     local AutoProgressionToggle = Track("AutoProgressionToggle", ProgressionSection:Toggle({
         Title = "Auto Progression",
-        Desc = "Picks the next goal, saves for it and buys it. Turn on AutoFarm too so it farms the honey",
+        Desc = "Picks the next goal, saves for it and buys it; farms the selected field in between",
         Flag = "AutoProgressionToggle",
         Callback = function(state)
             MainLogic:SetAutoProgression(state)
@@ -726,9 +726,8 @@ function Ui.Functions.CreateWindow(MainLogic)
 
     local ProgressionFieldToggle = Track("ProgressionFieldToggle", ProgressionSection:Toggle({
         Title = "Farm Best Field For Hive",
-        Desc = "AutoFarm uses the unlocked field richest in the colour your bees gather best",
+        Desc = "Off: farm the field selected in Farming. On: farm the unlocked field richest in your bees' best colour",
         Flag = "ProgressionFieldToggle",
-        Value = true,
         Callback = function(state)
             MainLogic:Set("ProgressionField", state)
         end,

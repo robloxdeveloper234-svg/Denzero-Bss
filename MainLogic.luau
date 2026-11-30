@@ -204,7 +204,7 @@ local function DefaultSettings()
         TreatReserve = 20,
         GearSlots = {}, -- "Collector" and accessory slot names; empty = all
         HoneyReserve = 0,
-        ProgressionField = true, -- AutoFarm farms the hive's best field instead of the picked one
+        ProgressionField = false, -- opt-in: farm the hive's best field instead of the selected one
         CustomWalkSpeed = false,
         WalkSpeed = 30,
         CustomJumpPower = false,
@@ -493,6 +493,12 @@ function MainLogic.new()
     self.conversionRequested = false -- set by progression to convert early for a purchase
     self.nextConversionAttempt = 0
     self.lastConversion = nil
+
+    -- Scheduler: FIFO task queue and the idle-farming default state
+    self.taskQueue = {}
+    self.queuedKeys = {}
+    self.activeTask = nil
+    self.idleFarm = nil -- { Field, Since, Paused }
 
     -- Progression
     self.progress = nil -- last snapshot, read by the status loop
@@ -2246,19 +2252,6 @@ function MainLogic:GetMyPlanters(): { { [string]: any } }
     return list
 end
 
-function MainLogic:NextReadyPlanter(): (any, { [string]: any }?)
-    local threshold = self.Settings.PlanterGrowth / 100
-
-    for _, entry in self:GetMyPlanters() do
-        local planter = entry.Planter
-        if not planter.Collected and entry.Growth >= threshold and os.clock() >= (self.planterRetryAt[entry.Id] or 0) then
-            return entry.Id, planter
-        end
-    end
-
-    return nil, nil
-end
-
 -- True once the planter is gone from the world (PlanterModelUnload) or flagged collected
 local function PlanterIsGone(planter: { [string]: any }): boolean
     return not planter.Active
@@ -3418,11 +3411,12 @@ function MainLogic:ExecuteGoal(goal: { [string]: any }): boolean
     return self:BuyGoal(goal)
 end
 
--- Scheduler entry. Returns true when it used the character this pass.
-function MainLogic:ProgressionTick(): boolean
+-- Decides the current goal and returns it when it can be acted on right now (a free action,
+-- or a purchase that's affordable). Reads only; the queue runs the action.
+function MainLogic:ProgressionNextAction(): { [string]: any }?
     local progress = self:UpdateProgress(false)
     if not progress then
-        return false
+        return nil
     end
 
     local goals = self:BuildGoals(progress)
@@ -3435,20 +3429,18 @@ function MainLogic:ProgressionTick(): boolean
     self.currentGoal = goal
 
     if not goal then
-        return false
+        return nil
     end
 
     if goal.Free then
-        self:ExecuteGoal(goal)
-        return true
+        return goal
     end
 
     local reserve = self.Settings.HoneyReserve or 0
     local honey = progress.Honey
 
     if goal.Record.Affordable and honey - goal.Honey >= reserve then
-        self:ExecuteGoal(goal)
-        return true
+        return goal
     end
 
     -- Pollen in the bag would close the gap: convert now rather than at a full bag
@@ -3456,7 +3448,7 @@ function MainLogic:ProgressionTick(): boolean
         self.conversionRequested = true
     end
 
-    return false
+    return nil
 end
 
 -- Field AutoFarm should use: the unlocked field richest in the colour the hive gathers best
@@ -3851,15 +3843,35 @@ function MainLogic:TokenSweepStep(sweep: { [string]: any }): boolean
 end
 
 ------------------------------------------------------------------
--- Scheduler: the only code that moves the character. Each pass runs the first job that
--- applies, in priority order, so systems can never issue competing moves:
---   conversion > planter harvest > progression > planter placement > toys > mobs >
---   sprout/puffshroom sweeps > quest objectives > AutoFarm
--- Background loops (quests, dig, webhook, status) only fire remotes or read state.
+-- Scheduler: the only code that moves the character. Each pass works in three layers:
+--   1. Conversion gate: an owed conversion runs before anything else. No queued task is
+--      useful on a full bag, and farming must not resume on a half-converted one.
+--   2. Task queue, FIFO: planter harvests, progression actions, planter placements, toys
+--      and mobs. Producers add a task once (deduplicated by key) when it becomes due; the
+--      oldest task runs next after re-checking that it still applies.
+--   3. Default state, when the queue is empty: token sweeps, puffshrooms, sprouts and quest
+--      objectives if enabled, otherwise idle farming of the selected field.
+-- Tasks start between farming steps, so idle farming yields within one step (one walk to
+-- the next waypoint). Background loops (quests, dig, webhook, status) only fire remotes
+-- or read state.
 ------------------------------------------------------------------
+local MAX_QUEUED_TASKS = 20
+
 function MainLogic:IsFarmingEnabled(): boolean
     local settings = self.Settings
     return settings.AutoFarm or settings.FarmSprouts or settings.FarmPuffshrooms or settings.QuestObjectives
+end
+
+-- Any feature that queues tasks or farms. While one is on, idle farming is the default state.
+function MainLogic:IsAutomationEnabled(): boolean
+    local settings = self.Settings
+    return self:IsFarmingEnabled()
+        or settings.AutoProgression
+        or settings.AutoPlanters
+        or settings.AutoPlacePlanters
+        or settings.AutoToys
+        or settings.AutoMobs
+        or settings.AutoQuests
 end
 
 -- Whether a conversion is owed. Once owed it stays owed until one is verified complete,
@@ -3867,7 +3879,7 @@ end
 function MainLogic:ShouldConvert(): boolean
     local settings = self.Settings
 
-    if not settings.ConvertHoney or not (self:IsFarmingEnabled() or settings.AutoProgression) then
+    if not settings.ConvertHoney or not self:IsAutomationEnabled() then
         self.conversionPending = false
         self.conversionRequested = false
         self.fullSince = nil
@@ -3904,6 +3916,7 @@ end
 
 function MainLogic:RunConversionJob()
     self.conversionPending = true
+    self:PauseIdleFarm()
 
     if os.clock() < self.nextConversionAttempt then
         self:SetTask("Converting: waiting to retry")
@@ -3922,53 +3935,202 @@ function MainLogic:RunConversionJob()
     end
 end
 
-function MainLogic:RunNextJob(): boolean
-    local settings = self.Settings
-
-    if self:ShouldConvert() then
-        self:RunConversionJob()
-        return true
+------------------------------------------------------------------
+-- Task queue
+------------------------------------------------------------------
+-- `run` does the work; `valid` (optional) is re-checked right before running, so a task
+-- that went stale while waiting (feature turned off, planter already gone) is dropped.
+function MainLogic:EnqueueTask(key: string, name: string, run: () -> (), valid: (() -> boolean)?): boolean
+    if self.queuedKeys[key] or #self.taskQueue >= MAX_QUEUED_TASKS then
+        return false
     end
 
+    local entry = { Key = key, Name = name, Run = run, Valid = valid, Added = os.clock() }
+    table.insert(self.taskQueue, entry)
+    self.queuedKeys[key] = entry
+    self:Log("Queued: " .. name)
+
+    return true
+end
+
+function MainLogic:ClearTaskQueue()
+    table.clear(self.taskQueue)
+    table.clear(self.queuedKeys)
+end
+
+-- Asks every system whether it needs the character, adding new tasks to the back
+function MainLogic:CollectTasks()
+    local settings = self.Settings
+
     if settings.AutoPlanters then
-        local id, planter = self:NextReadyPlanter()
-        if id ~= nil and planter then
-            self:SetTask(("Harvesting %s planter"):format(tostring(planter.Type)))
-            self:CollectPlanter(id, planter)
-            return true
+        local threshold = settings.PlanterGrowth / 100
+
+        for _, entry in self:GetMyPlanters() do
+            local planter = entry.Planter
+            if not planter.Collected and entry.Growth >= threshold and os.clock() >= (self.planterRetryAt[entry.Id] or 0) then
+                local id = entry.Id
+                self:EnqueueTask("planter-collect:" .. tostring(id), ("Harvest %s planter"):format(tostring(planter.Type)), function()
+                    self:CollectPlanter(id, planter)
+                end, function()
+                    return self.Settings.AutoPlanters and planter.Active and not planter.Collected
+                end)
+            end
         end
     end
 
-    if settings.AutoProgression and self:ProgressionTick() then
-        return true
+    if settings.AutoProgression then
+        local goal = self:ProgressionNextAction()
+        if goal then
+            self:EnqueueTask("goal:" .. goal.Id, goal.Title, function()
+                self:ExecuteGoal(goal)
+            end, function()
+                local current = self.currentGoal
+                return self.Settings.AutoProgression
+                    and self:IsGoalSelectable(goal)
+                    and current ~= nil
+                    and current.Id == goal.Id
+            end)
+        end
     end
 
     if settings.AutoPlacePlanters then
         local info, fieldName = self:NextPlanterPlacement()
         if info and fieldName then
-            self:SetTask(("Placing %s in %s"):format(info.Name, fieldName))
-            self:PlacePlanter(info, fieldName)
-            return true
+            self:EnqueueTask("planter-place", ("Place %s in %s"):format(info.Name, fieldName), function()
+                self:PlacePlanter(info, fieldName)
+            end, function()
+                return self.Settings.AutoPlacePlanters and #self:GetMyPlanters() < self:GetPlanterLimit()
+            end)
         end
     end
 
-    if settings.AutoToys then
-        local toy = self:NextReadyToy()
-        if toy then
-            self:SetTask("Using " .. toy.Name)
-            self:UseToy(toy)
-            return true
+    if settings.AutoToys and not IsEmptySet(settings.Toys) then
+        local toys = workspace:FindFirstChild("Toys")
+        local stats = self:GetStats()
+
+        if toys and stats then
+            for name in settings.Toys do
+                local toy = toys:FindFirstChild(name)
+                if toy and toy:FindFirstChild("Platform") and self:IsToyReady(toy, stats) then
+                    self:EnqueueTask("toy:" .. name, "Use " .. name, function()
+                        self:UseToy(toy)
+                    end, function()
+                        local fresh = self:GetStats()
+                        return self.Settings.AutoToys and self.Settings.Toys[name] == true and fresh ~= nil and self:IsToyReady(toy, fresh)
+                    end)
+                end
+            end
         end
     end
 
     if settings.AutoMobs then
         local spawner = self:NextReadySpawner()
         if spawner then
-            self:SetTask("Fighting at " .. spawner.Name)
-            self:FightSpawner(spawner)
+            self:EnqueueTask("mob:" .. spawner.Name, "Fight at " .. spawner.Name, function()
+                self:FightSpawner(spawner)
+            end, function()
+                return self.Settings.AutoMobs and spawner.Parent ~= nil
+            end)
+        end
+    end
+end
+
+function MainLogic:RunQueuedTask(): boolean
+    local entry = table.remove(self.taskQueue, 1)
+    if not entry then
+        return false
+    end
+
+    -- The key stays reserved while the task runs, so it can't be queued twice
+    if entry.Valid then
+        local ok, valid = pcall(entry.Valid)
+        if not ok or not valid then
+            self.queuedKeys[entry.Key] = nil
+            self:Log("Dropped (no longer needed): " .. entry.Name)
             return true
         end
     end
+
+    self:PauseIdleFarm()
+    self.activeTask = entry
+    self:SetTask(entry.Name)
+
+    local ok, err = pcall(entry.Run)
+    if not ok then
+        warn(("[Denzero] task \"%s\" failed: %s"):format(entry.Name, tostring(err)))
+        self:Log(("Task failed: %s"):format(entry.Name))
+    end
+
+    self.activeTask = nil
+    self.queuedKeys[entry.Key] = nil
+
+    -- Whatever just ran may have changed honey, bees or planters
+    self.progressAt = 0
+    return true
+end
+
+function MainLogic:GetQueueSummary(): string?
+    local active = self.activeTask
+    local count = #self.taskQueue
+
+    if not active and count == 0 then
+        return nil
+    end
+
+    local parts = {}
+    if active then
+        table.insert(parts, "running " .. active.Name)
+    end
+    if count > 0 then
+        table.insert(parts, ("%d waiting (next: %s)"):format(count, self.taskQueue[1].Name))
+    end
+
+    return "Queue: " .. table.concat(parts, ", ")
+end
+
+------------------------------------------------------------------
+-- Default state
+------------------------------------------------------------------
+-- Marks idle farming as interrupted; the route and waypoint position are kept, so
+-- returning resumes the sweep instead of starting over
+function MainLogic:PauseIdleFarm()
+    local idle = self.idleFarm
+    if idle and not idle.Paused then
+        idle.Paused = true
+    end
+end
+
+function MainLogic:IdleFarmStep(): boolean
+    local field = self:GetProgressionField()
+    if not field then
+        self:SetTask("Idle: pick a field in the Farming tab")
+        task.wait(FARM_CONFIG.IdleDelay)
+        return true
+    end
+
+    local idle = self.idleFarm
+    if not idle or idle.Field ~= field then
+        self.idleFarm = { Field = field, Since = os.clock() }
+        self:Log("Idle farming " .. field)
+    elseif idle.Paused then
+        idle.Paused = false
+        self:Log("Back to farming " .. field)
+    end
+
+    local goal = self.Settings.AutoProgression and self.currentGoal
+    if goal and not goal.Free then
+        self:SetTask(("Farming %s for %s"):format(field, goal.Title))
+    else
+        self:SetTask("Farming " .. field)
+    end
+
+    self:FarmStep(field)
+    return true
+end
+
+-- Event and quest activities that take over from idle farming while they apply
+function MainLogic:RunActivity(): boolean
+    local settings = self.Settings
 
     -- A sprout or puffshroom we were farming is gone: start picking up what it dropped
     local current = self.currentEvent
@@ -3982,6 +4144,7 @@ function MainLogic:RunNextJob(): boolean
 
     if self.sweep then
         if os.clock() < self.sweep.Until then
+            self:PauseIdleFarm()
             self:SetTask("Collecting tokens")
             if self:TokenSweepStep(self.sweep) then
                 return true
@@ -4000,6 +4163,7 @@ function MainLogic:RunNextJob(): boolean
         )
 
         if target then
+            self:PauseIdleFarm()
             self.currentEvent = { Target = target, Zone = zone, Sweep = settings.CollectTokens }
             self:SetTask("Puffshroom in " .. tostring(fieldName))
             self:EventStep(target, zone)
@@ -4011,6 +4175,7 @@ function MainLogic:RunNextJob(): boolean
         local target, fieldName, zone = self:FindEventTarget(workspace:FindFirstChild("Sprouts"), settings.SproutFields, nil)
 
         if target then
+            self:PauseIdleFarm()
             self.currentEvent = { Target = target, Zone = zone, Sweep = settings.CollectSproutTokens }
             self:SetTask("Sprout in " .. tostring(fieldName))
             self:EventStep(target, zone)
@@ -4023,6 +4188,8 @@ function MainLogic:RunNextJob(): boolean
         self.questObjective = objective
 
         if objective then
+            self:PauseIdleFarm()
+
             if objective.Kind == "Field" then
                 self:SetTask(("Quest: %s in %s"):format(objective.Label, objective.Field))
                 self:FarmStep(objective.Field)
@@ -4044,22 +4211,27 @@ function MainLogic:RunNextJob(): boolean
         end
     end
 
-    if settings.AutoFarm then
-        local field = self:GetProgressionField()
-        if not field then
-            self:SetTask("AutoFarm: pick a field")
-            task.wait(FARM_CONFIG.IdleDelay)
-            return true
-        end
+    return false
+end
 
-        local goal = settings.AutoProgression and self.currentGoal
-        if goal and not goal.Free then
-            self:SetTask(("Farming %s for %s"):format(field, goal.Title))
-        else
-            self:SetTask("Farming " .. field)
-        end
-        self:FarmStep(field)
+function MainLogic:RunNextJob(): boolean
+    if self:ShouldConvert() then
+        self:RunConversionJob()
         return true
+    end
+
+    self:CollectTasks()
+
+    if self:RunQueuedTask() then
+        return true
+    end
+
+    if self:RunActivity() then
+        return true
+    end
+
+    if self:IsAutomationEnabled() then
+        return self:IdleFarmStep()
     end
 
     return false
@@ -4071,12 +4243,15 @@ function MainLogic:RunScheduler()
 
         if self:ShouldStop() then
             self:SetTask("Stopped")
+            self:PauseIdleFarm()
             task.wait(FARM_CONFIG.SchedulerIdle)
         elseif not self:GetRoot() or not self:GetHumanoid() then
             self:SetTask("Waiting for character")
+            self:PauseIdleFarm()
             task.wait(FARM_CONFIG.SchedulerIdle)
         elseif not self:RunNextJob() then
             self:SetTask("Idle")
+            self.idleFarm = nil
             task.wait(FARM_CONFIG.SchedulerIdle)
         end
 
@@ -4330,6 +4505,16 @@ function MainLogic:RunStatusLoop()
 
             if self.Settings.AutoProgression and self.currentGoal then
                 table.insert(lines, "Goal: " .. self.currentGoal.Title)
+            end
+
+            local queue = self:GetQueueSummary()
+            if queue then
+                table.insert(lines, queue)
+            elseif self.idleFarm and not self.idleFarm.Paused then
+                table.insert(lines, ("Queue empty: idle farming %s (%dm)"):format(
+                    self.idleFarm.Field,
+                    math.floor((os.clock() - self.idleFarm.Since) / 60)
+                ))
             end
 
             pcall(function()
