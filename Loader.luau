@@ -5,9 +5,20 @@ env.__Denzero.UI = env.__Denzero.UI or {}
 
 local BASE_URL = "https://raw.githubusercontent.com/robloxdeveloper234-svg/Denzero-Bss/refs/heads/main/"
 
+-- Development builds: set getgenv().__Denzero.DevPath to a folder in the executor's
+-- workspace (e.g. "Denzero/dev/") and the modules are read from there instead of GitHub.
+local function Fetch(fileName)
+    local devPath = env.__Denzero.DevPath
+    if type(devPath) == "string" and readfile and isfile and isfile(devPath .. fileName) then
+        return readfile(devPath .. fileName)
+    end
+
+    return game:HttpGet(BASE_URL .. fileName)
+end
+
 local function Load(fileName)
     local ok, result = pcall(function()
-        return loadstring(game:HttpGet(BASE_URL .. fileName))()
+        return loadstring(Fetch(fileName))()
     end)
 
     if not ok then
@@ -71,7 +82,12 @@ if not ok then
     return
 end
 
-UiItems.Window:SelectTab(UiItems.HomeTab)
 env.__Denzero.UI.Window = UiItems.Window
 
 Logic:Init(UiItems)
+
+-- Open on Home. WindUI's SelectTab takes the tab's index (Home is the first tab);
+-- passing the tab object errors, so keep this cosmetic call from ever blocking startup.
+pcall(function()
+    UiItems.Window:SelectTab(1)
+end)
