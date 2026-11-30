@@ -44,9 +44,9 @@ function Ui.Functions.CreateWindow()
         Title = "Stop Everything",
         Callback = function(state)
             if state then
-                MainLogic.StopAll()
+                MainLogic:StopAll()
             else
-                MainLogic.ResumeAll()
+                MainLogic:ResumeAll()
             end
         end
     })
@@ -67,7 +67,7 @@ function Ui.Functions.CreateWindow()
         Title = "Field:",
         Values = MainLogic.Fields,
         Callback = function(selected)
-            --MainLogic.SelectField(selected)
+            --MainLogic:SelectField(selected)
             print(selected)
         end
     })
@@ -76,7 +76,7 @@ function Ui.Functions.CreateWindow()
     FarmingSection:Toggle({
         Title = "AutoFarm",
         Callback = function(state)
-            --MainLogic.Farm(State)
+            --MainLogic:Farm(State)
             print(state)
         end
     })
@@ -84,7 +84,7 @@ function Ui.Functions.CreateWindow()
     FarmingSection:Toggle({
         Title = "AutoDig",
         Callback = function(state)
-            MainLogic.Dig(state)
+            MainLogic:Dig(state)
             print(state)
         end
     })
@@ -92,7 +92,7 @@ function Ui.Functions.CreateWindow()
     FarmingSection:Toggle({
         Title = "AutoSprinkler",
         Callback = function(state)
-            --MainLogic.Sprinkler(State)
+            --MainLogic:Sprinkler(State)
             print(state)
         end
     })
@@ -104,7 +104,7 @@ function Ui.Functions.CreateWindow()
     local SproutToggle = SproutSection:Toggle({
         Title = "Farm Sprouts",
         Callback = function(state)
-            --MainLogic.SproutFarm(State)
+            --MainLogic:SproutFarm(State)
             print("Farm Sprouts:", state)
         end
     })
@@ -112,7 +112,7 @@ function Ui.Functions.CreateWindow()
     local CollectSproutTokens = SproutSection:Toggle({
         Title = "Collect Sprout Tokens",
         Callback = function(state)
-            --MainLogic.CollectSproutTokens(State)
+            --MainLogic:CollectSproutTokens(State)
             print("Collect Sprout Tokens:", state)
         end
     })
