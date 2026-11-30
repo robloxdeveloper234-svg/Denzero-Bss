@@ -11,6 +11,7 @@ function Ui.Functions.CreateWindow()
         Title = "Denzero",
         Author = "By Anonymous Dev",
         ToggleKey = Enum.KeyCode.RightControl,
+        Folder = "Denzero",
     -- KeySystem = {
     --     Title = "Access Required",
     --    Note = "Get your key at discord.gg/example",
@@ -66,6 +67,7 @@ function Ui.Functions.CreateWindow()
     local FieldDropdown = FarmingSection:Dropdown({
         Title = "Field:",
         Values = MainLogic.Fields,
+        Flag = "FieldDropdown",
         Callback = function(selected)
             --MainLogic:SelectField(selected)
             print(selected)
@@ -75,6 +77,7 @@ function Ui.Functions.CreateWindow()
 
     FarmingSection:Toggle({
         Title = "AutoFarm",
+        Flag = "AutoFarmToggle",
         Callback = function(state)
             --MainLogic:Farm(State)
             print(state)
@@ -83,6 +86,7 @@ function Ui.Functions.CreateWindow()
 
     FarmingSection:Toggle({
         Title = "AutoDig",
+        Flag = "AutoDigToggle",
         Callback = function(state)
             MainLogic:Dig(state)
             print(state)
@@ -91,6 +95,7 @@ function Ui.Functions.CreateWindow()
 
     FarmingSection:Toggle({
         Title = "AutoSprinkler",
+        Flag = "AutoSprinklerToggle",
         Callback = function(state)
             --MainLogic:Sprinkler(State)
             print(state)
@@ -103,6 +108,7 @@ function Ui.Functions.CreateWindow()
 
     local SproutToggle = SproutSection:Toggle({
         Title = "Farm Sprouts",
+        Flag = "FarmSproutsToggle",
         Callback = function(state)
             --MainLogic:SproutFarm(State)
             print("Farm Sprouts:", state)
@@ -111,6 +117,7 @@ function Ui.Functions.CreateWindow()
 
     local CollectSproutTokens = SproutSection:Toggle({
         Title = "Collect Sprout Tokens",
+        Flag = "CollectSproutTokensToggle",
         Callback = function(state)
             --MainLogic:CollectSproutTokens(State)
             print("Collect Sprout Tokens:", state)
@@ -120,6 +127,7 @@ function Ui.Functions.CreateWindow()
 
     local AllowedFieldsForSprouts = SproutSection:Dropdown({
         Title = "Allowed Fields:",
+        Flag = "AllowedFieldsForSproutsDropdown",
         Values = MainLogic.Fields,
         Multi = true,
         Callback = function(selected)
@@ -130,6 +138,7 @@ function Ui.Functions.CreateWindow()
 
     local AllowedSproutRaritys = SproutSection:Dropdown({
         Title = "Sprout Rarity:",
+        Flag = "AllowedSproutRaritysDropdown",
         Values = MainLogic.SproutRaritys,
         Multi = true,
         Callback = function(selected)
@@ -140,6 +149,7 @@ function Ui.Functions.CreateWindow()
 
     local SproutPlantToggle = SproutSection:Toggle({
         Title = "Auto Plant Sprouts",
+        Flag = "AutoPlantSproutsToggle",
         Callback = function(state)
             --MainLogic.PlantSprouts(State)
             print("Auto Plant Sprouts:", state)
@@ -148,6 +158,7 @@ function Ui.Functions.CreateWindow()
 
     local SproutDayToggle = SproutSection:Toggle({
         Title = "Plant Durring Day Only",
+        Flag = "PlantSproutsOnDayToggle",
         Callback = function(state)
             --MainLogic.PlantSproutsOnDay(State)
             print("Plant Durring Day Only:", state)
@@ -156,6 +167,7 @@ function Ui.Functions.CreateWindow()
 
     local SproutNightToggle = SproutSection:Toggle({
         Title = "Plant Durring Night Only",
+        Flag = "PlantSproutsOnNightToggle",
         Callback = function(state)
             --MainLogic.PlantSproutsOnNight(State)
             print("Plant Durring Night Only:", state)
@@ -164,6 +176,7 @@ function Ui.Functions.CreateWindow()
 
     local SproutsToPlant = SproutSection:Slider({
         Title = "Amount of Sprouts to Plant",
+        Flag = "AmountOfSproutsToPlantSlider",
         Value = { Min = 0, Max = 100, Default = 0 },
         Step = 1,
         Callback = function(value)
@@ -174,6 +187,7 @@ function Ui.Functions.CreateWindow()
 
     local SproutsLeft = SproutSection:ProgressBar({
         Title = "Sprouts Left",
+        Flag = "SproutsLeftProgressBar",
         Desc = "Sprouts remaining to plant...",
         Value = {
             Min = 0, 
@@ -189,6 +203,7 @@ function Ui.Functions.CreateWindow()
 
     local FarmPuffshrooms = PuffshroomSection:Toggle({
         Title = "Farm Puffshrooms",
+        Flag = "FarmPuffshroomsToggle",
         Callback = function(state)
             --MainLogic.FarmPuffshrooms(State)
             print("Farm Puffshrooms:", state)
@@ -197,6 +212,7 @@ function Ui.Functions.CreateWindow()
 
     local HighLevelPriorityPuffshrooms = PuffshroomSection:Toggle({
         Title = "High Level Priority",
+        Flag = "HighLevelPriorityPuffshroomsToggle",
         Callback = function(state)
             --MainLogic.HighLevelPriority(State)
             print("High Level Priority:", state)
@@ -205,6 +221,7 @@ function Ui.Functions.CreateWindow()
 
     local MinimumLevelPuffshrooms = PuffshroomSection:Slider({
         Title = "Minimum Level",
+        Flag = "MinimumLevelPuffshroomsSlider",
         Value = { Min = 1, Max = 30, Default = 1 },
         Step = 1,
         Callback = function(value)
@@ -215,6 +232,7 @@ function Ui.Functions.CreateWindow()
 
     local MaximumLevelPuffshrooms = PuffshroomSection:Slider({
         Title = "Maximum Level",
+        Flag = "MaximumLevelPuffshroomsSlider",
         Value = { Min = 1, Max = 30, Default = 30 },
         Step = 1,
         Callback = function(value)
@@ -225,6 +243,7 @@ function Ui.Functions.CreateWindow()
 
     local MinimumTimePuffshrooms = PuffshroomSection:Slider({
         Title = "Minimum Time",
+        Flag = "MinimumTimePuffshroomsSlider",
         Value = { Min = 0, Max = 60, Default = 0 },
         Step = 1,
         Callback = function(value)
@@ -235,6 +254,7 @@ function Ui.Functions.CreateWindow()
 
     local MinimumRarityPuffshrooms = PuffshroomSection:Dropdown({
         Title = "Puffshroom Rarity:",
+        Flag = "MinimumRarityPuffshroomsDropdown",
         Values = MainLogic.PuffshroomRaritys,
         Multi = true,
         Callback = function(selected)
@@ -245,6 +265,7 @@ function Ui.Functions.CreateWindow()
 
     local AllowedFieldsPuffshrooms = PuffshroomSection:Dropdown({
         Title = "Allowed Fields:",
+        Flag = "AllowedFieldsPuffshroomsDropdown",
         Values = MainLogic.Fields,
         Multi = true,
         Callback = function(selected)
@@ -255,6 +276,7 @@ function Ui.Functions.CreateWindow()
 
     local PriorityFieldsPuffshrooms = PuffshroomSection:Dropdown({
         Title = "Priority Fields:",
+        Flag = "PriorityFieldsPuffshroomsDropdown",
         Values = MainLogic.Fields,
         Multi = true,
         Callback = function(selected)
@@ -270,6 +292,7 @@ function Ui.Functions.CreateWindow()
 
     local BadgeToggle = BadgeSection:Toggle({
         Title = "Farm Badges",
+        Flag = "FarmBadgesToggle",
         Callback = function(state)
             --MainLogic.BadgeFarm(State)
             print("Farm Badges:", state)
@@ -278,6 +301,7 @@ function Ui.Functions.CreateWindow()
 
     local ClaimBadgesToggle = BadgeSection:Toggle({
         Title = "Claim Badges",
+        Flag = "ClaimBadgesToggle",
         Callback = function(state)
             --MainLogic.ClaimBadges(State)
             print("Claim Badges:", state)
@@ -286,6 +310,7 @@ function Ui.Functions.CreateWindow()
 
     local AllowedBadges = BadgeSection:Dropdown({
         Title = "Allowed Badges:",
+        Flag = "AllowedBadgesDropdown",
         Values = MainLogic.Fields,
         Multi = true,
         Callback = function(selected)
@@ -296,6 +321,7 @@ function Ui.Functions.CreateWindow()
 
     local BadgePriorities = BadgeSection:Dropdown({
         Title = "Badge Priorities:",
+        Flag = "BadgePrioritiesDropdown",
         Values = MainLogic.Fields,
         Multi = true,
         Callback = function(selected)
@@ -366,6 +392,7 @@ function Ui.Functions.CreateWindow()
 
     local SpeedSlider = PlayerTab:Slider({
         Title = "Speed",
+        Flag = "SpeedSlider",
         Value = {
             Min = 20,
             Max = 100,
@@ -420,4 +447,4 @@ function Ui.Functions.Notify(Table: {})
     WindUI:Notify(Table)
 end
 
-Ui.Functions.CreateWindow()
+return Ui

@@ -69,12 +69,13 @@ function MainLogic:ResumeAll()
     self.stopRequested = false
 end
 
-function MainLogic.init()
+function MainLogic.init(UiItems)
     local self = setmetatable({}, { __index = MainLogic })
 
     self.StopSignal = Signal.new()
     self.stopRequested = false
     self.digThread = nil
+    self.UiItems = UiItems
 
     return self
 end
