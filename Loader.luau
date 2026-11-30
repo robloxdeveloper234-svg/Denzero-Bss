@@ -72,6 +72,17 @@ end
 local Logic = MainLogic.new()
 env.__Denzero.Logic = Logic
 
+-- Remote control is optional: if it fails to load, everything else still runs
+local RemoteModule = Load("Remote.luau")
+if RemoteModule then
+    local ok, remote = pcall(RemoteModule.new, Logic)
+    if ok then
+        Logic.Remote = remote
+    else
+        warn("[Denzero] Remote control disabled: " .. tostring(remote))
+    end
+end
+
 -- NOTE: dot call, not colon (CreateWindow takes the logic instance as its argument)
 local ok, UiItems = pcall(Ui.Functions.CreateWindow, Logic)
 
@@ -85,6 +96,10 @@ end
 env.__Denzero.UI.Window = UiItems.Window
 
 Logic:Init(UiItems)
+
+if Logic.Remote then
+    Logic.Remote:Start()
+end
 
 -- Open on Home. WindUI's SelectTab takes the tab's index (Home is the first tab);
 -- passing the tab object errors, so keep this cosmetic call from ever blocking startup.

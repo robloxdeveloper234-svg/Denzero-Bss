@@ -80,7 +80,7 @@ function Ui.Functions.CreateWindow(MainLogic)
         Desc = "Nothing yet.",
     })
 
-    HomeTab:Toggle({
+    local StopToggle = HomeTab:Toggle({
         Title = "Stop Everything",
         Desc = "Pauses every feature without changing its settings",
         Callback = function(state)
@@ -976,6 +976,68 @@ function Ui.Functions.CreateWindow(MainLogic)
         end,
     })
 
+    ------------------------------------------------------------------
+    -- Remote control (credentials are kept by Remote.luau in its own file, never in a
+    -- saved config, so none of these elements are tracked)
+    ------------------------------------------------------------------
+    local Remote = MainLogic.Remote
+    local RemoteSection = ConfigTab:Section({
+        Title = "Remote Control",
+        Opened = true,
+    })
+
+    local RemoteStatusParagraph = RemoteSection:Paragraph({
+        Title = "Dashboard Connection",
+        Desc = Remote and Remote:GetStatusText() or "Remote.luau didn't load, so remote control is unavailable.",
+    })
+
+    if Remote then
+        RemoteSection:Input({
+            Title = "Relay Address",
+            Desc = "http://localhost:PORT for DenzeroRemote on this PC, or an https:// address",
+            Placeholder = Remote:GetUrl(),
+            Callback = function(text)
+                if type(text) ~= "string" or text:match("^%s*$") then
+                    return
+                end
+                local _, message = Remote:SetUrl(text)
+                Notify("Remote Control", message)
+            end,
+        })
+
+        RemoteSection:Input({
+            Title = "API Key",
+            Desc = "Paste the key DenzeroRemote printed. Stored in your executor workspace, never shown again",
+            Placeholder = Remote:HasKey() and "saved (hidden)" or "paste key",
+            Callback = function(text)
+                if type(text) ~= "string" or text:match("^%s*$") then
+                    return
+                end
+                local _, message = Remote:SetKey(text)
+                Notify("Remote Control", message)
+            end,
+        })
+
+        RemoteSection:Toggle({
+            Title = "Enable Remote Control",
+            Desc = "Lets the browser dashboard see status and send commands",
+            Value = Remote.enabled,
+            Callback = function(state)
+                Remote:SetEnabled(state)
+            end,
+        })
+
+        RemoteSection:Button({
+            Title = "Forget API Key",
+            Callback = function()
+                Remote:ForgetKey()
+                Notify("Remote Control", "API key removed and remote control turned off.")
+            end,
+        })
+    else
+        Unavailable(RemoteStatusParagraph)
+    end
+
     local SessionSection = ConfigTab:Section({
         Title = "Performance & Session",
         Opened = true,
@@ -1158,6 +1220,8 @@ function Ui.Functions.CreateWindow(MainLogic)
         PlanterFieldsDropdown = PlanterFieldsDropdown,
         MaxPlantersSlider = MaxPlantersSlider,
         PlanterStatusParagraph = PlanterStatusParagraph,
+        RemoteStatusParagraph = RemoteStatusParagraph,
+        StopToggle = StopToggle,
         ProgressionTab = ProgressionTab,
         GoalParagraph = GoalParagraph,
         HiveParagraph = HiveParagraph,

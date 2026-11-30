@@ -495,6 +495,7 @@ function MainLogic.new()
     self.lastConversion = nil
 
     -- Scheduler: FIFO task queue and the idle-farming default state
+    self.Remote = nil -- Remote.luau instance, attached by the loader when it loads
     self.taskQueue = {}
     self.queuedKeys = {}
     self.activeTask = nil
@@ -3940,12 +3941,21 @@ end
 ------------------------------------------------------------------
 -- `run` does the work; `valid` (optional) is re-checked right before running, so a task
 -- that went stale while waiting (feature turned off, planter already gone) is dropped.
-function MainLogic:EnqueueTask(key: string, name: string, run: () -> (), valid: (() -> boolean)?): boolean
+-- `hooks` (optional) report the outcome to whoever asked for the task (the remote
+-- dashboard): OnFinish(success, detail) after it runs, OnDrop(reason) if it never runs.
+-- `run` may return (success, detail); returning nothing counts as success.
+function MainLogic:EnqueueTask(
+    key: string,
+    name: string,
+    run: () -> (boolean?, string?),
+    valid: (() -> boolean)?,
+    hooks: { [string]: any }?
+): boolean
     if self.queuedKeys[key] or #self.taskQueue >= MAX_QUEUED_TASKS then
         return false
     end
 
-    local entry = { Key = key, Name = name, Run = run, Valid = valid, Added = os.clock() }
+    local entry = { Key = key, Name = name, Run = run, Valid = valid, Hooks = hooks, Added = os.clock() }
     table.insert(self.taskQueue, entry)
     self.queuedKeys[key] = entry
     self:Log("Queued: " .. name)
@@ -3953,9 +3963,29 @@ function MainLogic:EnqueueTask(key: string, name: string, run: () -> (), valid: 
     return true
 end
 
-function MainLogic:ClearTaskQueue()
-    table.clear(self.taskQueue)
-    table.clear(self.queuedKeys)
+local function CallHook(entry: { [string]: any }, hookName: string, ...: any)
+    local hook = entry.Hooks and entry.Hooks[hookName]
+    if type(hook) == "function" then
+        local ok, err = pcall(hook, ...)
+        if not ok then
+            warn("[Denzero] task hook failed: " .. tostring(err))
+        end
+    end
+end
+
+-- Drops every waiting task (the running one, if any, finishes)
+function MainLogic:ClearTaskQueue(reason: string?)
+    local dropped = self.taskQueue
+    self.taskQueue = {}
+
+    for _, entry in dropped do
+        self.queuedKeys[entry.Key] = nil
+        CallHook(entry, "OnDrop", reason or "cancelled")
+    end
+
+    if #dropped > 0 then
+        self:Log(("Cleared %d queued task(s)"):format(#dropped))
+    end
 end
 
 -- Asks every system whether it needs the character, adding new tasks to the back
@@ -4047,6 +4077,7 @@ function MainLogic:RunQueuedTask(): boolean
         if not ok or not valid then
             self.queuedKeys[entry.Key] = nil
             self:Log("Dropped (no longer needed): " .. entry.Name)
+            CallHook(entry, "OnDrop", "no longer needed")
             return true
         end
     end
@@ -4055,14 +4086,20 @@ function MainLogic:RunQueuedTask(): boolean
     self.activeTask = entry
     self:SetTask(entry.Name)
 
-    local ok, err = pcall(entry.Run)
+    local ok, success, detail = pcall(entry.Run)
     if not ok then
-        warn(("[Denzero] task \"%s\" failed: %s"):format(entry.Name, tostring(err)))
+        warn(("[Denzero] task \"%s\" failed: %s"):format(entry.Name, tostring(success)))
         self:Log(("Task failed: %s"):format(entry.Name))
     end
 
     self.activeTask = nil
     self.queuedKeys[entry.Key] = nil
+
+    if ok then
+        CallHook(entry, "OnFinish", success ~= false, detail)
+    else
+        CallHook(entry, "OnFinish", false, "error: " .. tostring(success))
+    end
 
     -- Whatever just ran may have changed honey, bees or planters
     self.progressAt = 0
@@ -4258,6 +4295,308 @@ function MainLogic:RunScheduler()
         -- A job can return without yielding (already at its waypoint, character just died),
         -- so every pass yields at least one frame. Without this the client can freeze.
         task.wait()
+    end
+end
+
+------------------------------------------------------------------
+-- Remote control: what the dashboard sees and the commands it may send. Transport,
+-- authentication and retries live in Remote.luau; this side only reads state, changes
+-- settings, and puts gameplay actions on the task queue.
+------------------------------------------------------------------
+-- Dashboard feature switches -> UI flag, so a remote change also moves the UI toggle
+local REMOTE_FEATURES = {
+    AutoFarm = "AutoFarmToggle",
+    AutoProgression = "AutoProgressionToggle",
+    AutoPlanters = "AutoCollectPlantersToggle",
+    AutoPlacePlanters = "AutoPlacePlantersToggle",
+    AutoToys = "AutoToysToggle",
+    AutoMobs = "AutoKillMobsToggle",
+    AutoQuests = "AutoQuestsToggle",
+    QuestObjectives = "QuestObjectivesToggle",
+    ConvertHoney = "ConvertHoneyToggle",
+    CollectTokens = "CollectTokensToggle",
+    FarmSprouts = "FarmSproutsToggle",
+    FarmPuffshrooms = "FarmPuffshroomsToggle",
+}
+
+-- Numbers the JSON encoder can't represent (inf, nan) become nil
+local function JsonNumber(value: any): number?
+    if type(value) == "number" and value == value and value ~= math.huge and value ~= -math.huge then
+        return value
+    end
+    return nil
+end
+
+function MainLogic:GetRemoteSnapshot(): { [string]: any }
+    local settings = self.Settings
+    local pollen, capacity = self:GetPollen()
+    local summary = self:GetSessionSummary()
+
+    local queue = {}
+    for _, entry in self.taskQueue do
+        table.insert(queue, { name = entry.Name, waited = math.floor(os.clock() - entry.Added) })
+    end
+
+    local conversion = {
+        stage = self.conversion and self.conversion.Stage or nil,
+        pending = self.conversionPending,
+    }
+    local last = self.lastConversion
+    if last then
+        conversion.last = {
+            ok = last.Ok,
+            gained = JsonNumber(last.Gained),
+            reason = last.Reason,
+            ago = math.floor(os.clock() - last.At),
+        }
+    end
+
+    local goal = nil
+    local current = settings.AutoProgression and self.currentGoal or nil
+    local progress = self.progress
+    if current then
+        goal = {
+            title = current.Title,
+            free = current.Free,
+            honey = JsonNumber(current.Honey),
+            need = progress and JsonNumber(math.max((current.Honey or 0) + (settings.HoneyReserve or 0) - progress.Honey, 0)) or nil,
+        }
+    end
+
+    local goals = {}
+    if settings.AutoProgression then
+        for _, other in self.goals or {} do
+            if not current or other.Id ~= current.Id then
+                local note
+                if other.Blocked then
+                    note = "blocked: " .. other.Blocked
+                elseif (self.goalRetryAt[other.Id] or 0) > os.clock() then
+                    note = "retrying later"
+                elseif other.Free then
+                    note = "free"
+                else
+                    note = FormatNumber(other.Honey) .. " honey"
+                end
+                table.insert(goals, { title = other.Title, note = note })
+                if #goals >= 8 then
+                    break
+                end
+            end
+        end
+    end
+
+    local hive = nil
+    if progress then
+        local gear = {}
+        for slot, item in progress.Equipped do
+            gear[slot] = item.Type
+        end
+        hive = {
+            bees = progress.BeeCount,
+            unlocked = progress.UnlockedCells,
+            empty = #progress.EmptyCells,
+            locked = progress.LockedCells,
+            red = progress.ColorCounts.Red,
+            blue = progress.ColorCounts.Blue,
+            colorless = progress.ColorCounts.None,
+            gifted = progress.Gifted,
+            averageLevel = math.floor(progress.AverageLevel * 10 + 0.5) / 10,
+            color = progress.HiveColor,
+            nextGate = progress.NextGate and (progress.NextGate.Text or (progress.NextGate.Bees .. " bees")) or nil,
+            gear = gear,
+        }
+    end
+
+    local planters = {}
+    for _, entry in self:GetMyPlanters() do
+        table.insert(planters, {
+            type = tostring(entry.Type),
+            field = entry.Field,
+            growth = math.floor(entry.Growth * 1000 + 0.5) / 10,
+        })
+    end
+
+    local features = {}
+    for setting in REMOTE_FEATURES do
+        features[setting] = settings[setting] == true
+    end
+
+    local idle = self.idleFarm
+    return {
+        version = 1,
+        paused = self.stopRequested,
+        automation = self:IsAutomationEnabled(),
+        task = self.task,
+        selectedField = settings.Field,
+        farmingField = idle and idle.Field or nil,
+        farmingActive = idle ~= nil and not idle.Paused,
+        fields = self:GetAccessibleFields(),
+        activeTask = self.activeTask and self.activeTask.Name or nil,
+        queue = queue,
+        honey = JsonNumber(self:GetHoney()),
+        pollen = pollen,
+        capacity = capacity,
+        session = {
+            gained = JsonNumber(summary.Gained),
+            perHour = JsonNumber(summary.PerHour),
+            minutes = math.floor(summary.Elapsed / 60),
+        },
+        conversion = conversion,
+        goal = goal,
+        goals = goals,
+        hive = hive,
+        planters = planters,
+        planterLimit = self:GetPlanterLimit(),
+        planterGrowth = settings.PlanterGrowth,
+        features = features,
+        log = table.clone(self.logLines),
+    }
+end
+
+-- Moves the UI element too when it exists; WindUI's Set may or may not fire the callback,
+-- so the logic setter is applied afterwards either way (both are idempotent).
+function MainLogic:ApplyFeature(setting: string, enabled: boolean)
+    local registry = self.UiItems and self.UiItems.Registry
+    local element = registry and registry[REMOTE_FEATURES[setting]]
+    if element and type(element.Set) == "function" then
+        pcall(element.Set, element, enabled)
+    end
+
+    if setting == "AutoProgression" then
+        self:SetAutoProgression(enabled)
+    elseif setting == "AutoFarm" then
+        self:Farm(enabled)
+    else
+        self:Set(setting, enabled)
+    end
+end
+
+function MainLogic:SetPausedFromRemote(paused: boolean)
+    local toggle = self.UiItems and self.UiItems.StopToggle
+    if toggle and type(toggle.Set) == "function" then
+        pcall(toggle.Set, toggle, paused)
+    end
+
+    if paused then
+        self:StopAll()
+    else
+        self:ResumeAll()
+    end
+end
+
+-- Queues a gameplay action for the dashboard and reports its outcome
+function MainLogic:QueueRemoteTask(key: string, name: string, run: () -> (boolean?, string?), report: (string, string?) -> ())
+    local queued = self:EnqueueTask(key, name, run, nil, {
+        OnFinish = function(success: boolean, detail: string?)
+            report(success and "executed" or "failed", detail)
+        end,
+        OnDrop = function(reason: string)
+            report("cancelled", reason)
+        end,
+    })
+
+    if not queued then
+        if self.queuedKeys[key] then
+            report("rejected", "already queued")
+        else
+            report("rejected", "task queue is full")
+        end
+        return
+    end
+
+    report("queued", self:ShouldStop() and "automation is paused; runs on resume" or ("position " .. #self.taskQueue))
+end
+
+-- Entry point for dashboard commands. `report(status, detail)` may be called several times
+-- (queued, then executed/failed/cancelled). Arguments were checked by the relay and by
+-- Remote.luau; they are checked again here against live game state.
+function MainLogic:HandleRemoteCommand(kind: string, args: { [string]: any }, report: (string, string?) -> ())
+    if kind == "start" or kind == "resume" then
+        self:SetPausedFromRemote(false)
+        report("executed", "running")
+    elseif kind == "pause" then
+        self:SetPausedFromRemote(true)
+        report("executed", ("paused; %d queued task(s) kept"):format(#self.taskQueue))
+    elseif kind == "stop" then
+        self:ClearTaskQueue("cancelled: automation stopped from the dashboard")
+        self:SetPausedFromRemote(true)
+        report("executed", "stopped and queue cleared")
+    elseif kind == "set_field" then
+        local field = args.field
+        if type(field) ~= "string" or not table.find(MainLogic.Fields, field) then
+            report("rejected", "unknown field")
+        elseif not self:IsFieldAccessible(field) then
+            report("rejected", field .. " isn't unlocked yet")
+        else
+            local dropdown = self.UiItems and self.UiItems.FieldDropdown
+            if dropdown and type(dropdown.Select) == "function" then
+                pcall(dropdown.Select, dropdown, field)
+            end
+            self:SelectField(field)
+            report("executed", "farming field set to " .. field)
+        end
+    elseif kind == "set_feature" then
+        local setting, enabled = args.feature, args.enabled
+        if type(setting) ~= "string" or REMOTE_FEATURES[setting] == nil or type(enabled) ~= "boolean" then
+            report("rejected", "unknown feature or bad value")
+        else
+            self:ApplyFeature(setting, enabled)
+            local applied = self.Settings[setting] == enabled
+            report(applied and "executed" or "failed", ("%s %s"):format(setting, enabled and "on" or "off"))
+        end
+    elseif kind == "reevaluate_goals" then
+        self:ReevaluateProgression()
+        report("executed", self.currentGoal and ("goal: " .. self.currentGoal.Title) or "re-evaluated")
+    elseif kind == "convert_now" then
+        if self:GetPollen() <= 0 then
+            report("rejected", "the bag is empty")
+            return
+        end
+        self:QueueRemoteTask("remote:convert", "Remote: convert honey", function()
+            local ok = self:ConvertHoney()
+            local last = self.lastConversion
+            if ok and last and last.Gained then
+                return true, "+" .. FormatNumber(last.Gained) .. " honey"
+            end
+            return ok, last and last.Reason or nil
+        end, report)
+    elseif kind == "harvest_planters" then
+        local threshold = self.Settings.PlanterGrowth / 100
+        local ready = 0
+        for _, entry in self:GetMyPlanters() do
+            if entry.Growth >= threshold and not entry.Planter.Collected then
+                ready += 1
+            end
+        end
+        if ready == 0 then
+            report("rejected", ("no planter at %d%% growth yet"):format(self.Settings.PlanterGrowth))
+            return
+        end
+        self:QueueRemoteTask("remote:harvest", "Remote: harvest planters", function()
+            local done, total = 0, 0
+            for _, entry in self:GetMyPlanters() do
+                if entry.Growth >= threshold and not entry.Planter.Collected then
+                    total += 1
+                    if self:CollectPlanter(entry.Id, entry.Planter) then
+                        done += 1
+                    end
+                end
+            end
+            return total > 0 and done == total, ("harvested %d of %d"):format(done, total)
+        end, report)
+    elseif kind == "run_goal" then
+        local goal = self:ProgressionNextAction()
+        if not goal then
+            local current = self.currentGoal
+            report("rejected", current and ("not affordable yet: " .. current.Title) or "no reachable goal")
+            return
+        end
+        -- Same key the progression producer uses, so it can't run twice
+        self:QueueRemoteTask("goal:" .. goal.Id, goal.Title, function()
+            return self:ExecuteGoal(goal), goal.Title
+        end, report)
+    else
+        report("rejected", "unknown command")
     end
 end
 
@@ -4558,6 +4897,13 @@ function MainLogic:RunStatusLoop()
             end)
         end
 
+        local remoteParagraph = items and items.RemoteStatusParagraph
+        if remoteParagraph and self.Remote then
+            pcall(function()
+                remoteParagraph:SetDesc(self.Remote:GetStatusText())
+            end)
+        end
+
         local planterParagraph = items and items.PlanterStatusParagraph
         if planterParagraph and (self.Settings.AutoPlanters or self.Settings.AutoPlacePlanters) then
             pcall(function()
@@ -4667,6 +5013,13 @@ end
 -- Cleanup
 ------------------------------------------------------------------
 function MainLogic:Destroy()
+    if self.Remote then
+        pcall(function()
+            self.Remote:Destroy()
+        end)
+        self.Remote = nil
+    end
+
     self:StopAll()
 
     for name, thread in self.threads do
