@@ -14,8 +14,9 @@ if env.__Denzero.IsActive then
     env.__Denzero.UI.Window:Destroy()
     MainLogic:Destroy()
     task.wait(0.5)
-    Ui.Functions.CreateWindow()
+    local Window = Ui.Functions.CreateWindow()
     MainLogic.init()
+    Window.Window:SelectTab(Window.HomeTab)
     
     Ui.Functions.Notify({
         Title = "Reset",
@@ -25,7 +26,7 @@ if env.__Denzero.IsActive then
     })
     return
 else
-    Ui.Functions.CreateWindow()
+    local Window = Ui.Functions.CreateWindow()
     Ui.Functions.Notify({
         Title = "Welcome",
         Content = "Welcome to Denzero! You can toggle the UI with RightControl.",
@@ -33,5 +34,6 @@ else
         Icon = "lucide:smiley",
     })
     MainLogic.init()
+    Window.Window:SelectTab(Window.HomeTab)
     env.__Denzero.IsActive = true
 end
