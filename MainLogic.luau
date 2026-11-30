@@ -101,7 +101,7 @@ local MainLogic = {
         "Mushroom Field",
         "Sunflower Field",
         "Clover Field",
-        "Blueflower Field",
+        "Blue Flower Field",
     },
 
     SproutRaritys = {
@@ -146,7 +146,8 @@ local MainLogic = {
         ["Mushroom Field"] = Vector3.new(-90, 4, 113),
         ["Sunflower Field"] = Vector3.new(-212, 4, 182),
         ["Clover Field"] = Vector3.new(153, 34, 198),
-        -- ["Blueflower Field"] = Vector3.new(?, ?, ?), -- TODO: add position
+        -- Read from workspace.FlowerZones on place 1537690962
+        ["Blue Flower Field"] = Vector3.new(146.9, 2.1, 99.3),
     },
 }
 
@@ -321,18 +322,28 @@ function MainLogic:GetFieldPart(fieldName: string): BasePart?
         return exact
     end
 
-    -- "Dandelion Field" -> "Dandelion", in case the zone drops the suffix
-    local shortName = fieldName:gsub("%s*Field$", "")
-
-    local short = zones:FindFirstChild(shortName)
-    if short and short:IsA("BasePart") then
-        return short
+    -- Zone names do not always match the dropdown spelling, so compare with
+    -- case and spaces ignored ("Blueflower Field" vs the real "Blue Flower Field")
+    local function Normalize(text: string): string
+        return (text:lower():gsub("%s+", ""))
     end
 
-    local needle = shortName:lower()
+    local needle = Normalize(fieldName)
+
     for _, zone in zones:GetChildren() do
-        if zone:IsA("BasePart") and zone.Name:lower():find(needle, 1, true) then
+        if zone:IsA("BasePart") and Normalize(zone.Name) == needle then
             return zone
+        end
+    end
+
+    -- Last resort: match on the name without its "Field" suffix
+    local shortNeedle = Normalize((fieldName:gsub("%s*Field$", "")))
+
+    if shortNeedle ~= "" then
+        for _, zone in zones:GetChildren() do
+            if zone:IsA("BasePart") and Normalize(zone.Name):find(shortNeedle, 1, true) then
+                return zone
+            end
         end
     end
 
