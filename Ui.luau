@@ -1013,9 +1013,9 @@ function Ui.Functions.CreateWindow(MainLogic)
 
     if Remote then
         RemoteSection:Input({
-            Title = "Relay Address",
-            Desc = "http://localhost:PORT for DenzeroRemote on this PC, or an https:// address",
-            Placeholder = Remote:GetUrl(),
+            Title = "Website",
+            Desc = "Only change this if you were given a different Denzero website address",
+            Placeholder = Remote:GetUrl() or "https://...",
             Callback = function(text)
                 if type(text) ~= "string" or text:match("^%s*$") then
                     return
@@ -1027,7 +1027,7 @@ function Ui.Functions.CreateWindow(MainLogic)
 
         RemoteSection:Input({
             Title = "API Key",
-            Desc = "Paste the key DenzeroRemote printed. Stored in your executor workspace, never shown again",
+            Desc = "Log in with Discord on the website, create a key and paste it here. Stored in your executor workspace, never shown again",
             Placeholder = Remote:HasKey() and "saved (hidden)" or "paste key",
             Callback = function(text)
                 if type(text) ~= "string" or text:match("^%s*$") then
@@ -1040,7 +1040,7 @@ function Ui.Functions.CreateWindow(MainLogic)
 
         RemoteSection:Toggle({
             Title = "Enable Remote Control",
-            Desc = "Lets the browser dashboard see status and send commands",
+            Desc = "Lets the website's dashboard see status and send commands",
             Value = Remote.enabled,
             Callback = function(state)
                 Remote:SetEnabled(state)

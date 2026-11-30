@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Denzero</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+
+<section id="login" class="center hidden">
+  <h2>Denzero</h2>
+  <p>Link your Discord account to get an API key for the script and to control it from this page.
+     The site only reads your Discord id, name and avatar.</p>
+  <a class="button discord" href="/auth/discord">Log in with Discord</a>
+  <p id="loginError"></p>
+</section>
+
+<div id="app" class="hidden">
+  <header>
+    <h1>Denzero</h1>
+    <span class="pill"><span id="agentDot" class="dot"></span><span id="agentText">Script</span></span>
+    <span class="pill"><span id="runDot" class="dot"></span><span id="runText">-</span></span>
+    <div class="spacer"></div>
+    <img id="avatar" class="avatar hidden" alt="">
+    <span id="username"></span>
+    <button id="logoutButton">Log out</button>
+  </header>
+
+  <main>
+    <section class="wide">
+      <h2>API key</h2>
+      <p id="keyStatus" class="muted">-</p>
+      <div id="newKey" class="hidden">
+        <p class="strong">Your new key. Copy it now: it won't be shown again.</p>
+        <code id="newKeyValue" class="keybox"></code>
+        <div class="row gap-top">
+          <button id="copyKeyButton" class="primary">Copy</button>
+          <span class="muted">Paste it into Denzero: Config → Remote Control → API Key.</span>
+        </div>
+      </div>
+      <div class="row gap-top">
+        <button id="createKeyButton">Create key</button>
+        <button id="revokeKeyButton" class="danger">Revoke key</button>
+      </div>
+    </section>
+
+    <section>
+      <h2>Control</h2>
+      <div class="row">
+        <button data-command="start" class="primary">Start</button>
+        <button data-command="pause">Pause</button>
+        <button data-command="resume">Resume</button>
+        <button data-command="stop" class="danger">Stop</button>
+      </div>
+      <p class="muted note">Stop also cancels queued tasks; Pause keeps them.</p>
+      <div class="row gap-top">
+        <button data-command="convert_now">Convert now</button>
+        <button data-command="harvest_planters">Harvest planters</button>
+        <button data-command="run_goal">Do current goal</button>
+        <button data-command="reevaluate_goals">Re-evaluate goals</button>
+      </div>
+    </section>
+
+    <section>
+      <h2>Farming</h2>
+      <dl class="kv">
+        <dt>Doing</dt><dd id="task">-</dd>
+        <dt>Selected field</dt><dd id="selectedField">-</dd>
+        <dt>Farming now</dt><dd id="farmingField">-</dd>
+      </dl>
+      <div class="row gap-top">
+        <select id="fieldSelect" class="grow" aria-label="Farming field"></select>
+        <button id="fieldButton">Set field</button>
+      </div>
+    </section>
+
+    <section>
+      <h2>Honey</h2>
+      <div class="big" id="honey">-</div>
+      <dl class="kv gap-top">
+        <dt>This session</dt><dd id="gained">-</dd>
+        <dt>Rate</dt><dd id="rate">-</dd>
+        <dt>Pollen</dt><dd id="pollen">-</dd>
+        <dt>Conversion</dt><dd id="conversion">-</dd>
+      </dl>
+    </section>
+
+    <section>
+      <h2>Task queue</h2>
+      <dl class="kv"><dt>Running</dt><dd id="activeTask">-</dd></dl>
+      <ol id="queue" class="gap-top"></ol>
+      <p id="queueEmpty" class="muted note">Empty: the script farms the selected field.</p>
+    </section>
+
+    <section>
+      <h2>Progression goal</h2>
+      <div id="goalTitle" class="strong">-</div>
+      <div id="goalNeed" class="muted"></div>
+      <div class="bar"><div id="goalBar"></div></div>
+      <ul id="goals" class="gap-top"></ul>
+    </section>
+
+    <section>
+      <h2>Hive</h2>
+      <dl class="kv" id="hive"></dl>
+    </section>
+
+    <section>
+      <h2>Planters</h2>
+      <table>
+        <thead><tr><th>Planter</th><th>Field</th><th>Growth</th></tr></thead>
+        <tbody id="planters"></tbody>
+      </table>
+      <p id="planterNote" class="muted note"></p>
+    </section>
+
+    <section>
+      <h2>Features</h2>
+      <div class="switches" id="features"></div>
+    </section>
+
+    <section class="wide">
+      <h2>Commands</h2>
+      <table>
+        <thead><tr><th>Sent</th><th>Command</th><th>Status</th><th>Detail</th></tr></thead>
+        <tbody id="commands"></tbody>
+      </table>
+    </section>
+
+    <section class="wide">
+      <h2>Activity</h2>
+      <pre id="log"></pre>
+    </section>
+  </main>
+</div>
+
+<div id="toast" role="status" aria-live="polite"></div>
+<script src="/app.js"></script>
+</body>
+</html>

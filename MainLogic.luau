@@ -4515,7 +4515,7 @@ function MainLogic:QueueRemoteTask(key: string, name: string, run: () -> (boolea
 end
 
 -- Entry point for dashboard commands. `report(status, detail)` may be called several times
--- (queued, then executed/failed/cancelled). Arguments were checked by the relay and by
+-- (queued, then executed/failed/cancelled). Arguments were checked by the website and by
 -- Remote.luau; they are checked again here against live game state.
 function MainLogic:HandleRemoteCommand(kind: string, args: { [string]: any }, report: (string, string?) -> ())
     if kind == "start" or kind == "resume" then

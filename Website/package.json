@@ -1,0 +1,14 @@
+{
+  "name": "denzero-website",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Denzero remote control: Discord login, API keys and the browser dashboard",
+  "main": "server.js",
+  "scripts": {
+    "start": "node --env-file-if-exists=.env server.js"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "license": "UNLICENSED"
+}

@@ -1,18 +1,18 @@
--- Remote control client: syncs Denzero with the DenzeroRemote relay (RemoteServer/), which
--- serves the browser dashboard. Protocol: RemoteServer/README.md.
+-- Remote control client: syncs Denzero with the Denzero website (Website/), where users log
+-- in with Discord, get their API key and use the dashboard. Protocol: Website/README.md.
 --
--- Every request is signed with HMAC-SHA256 over a timestamp, a one-time nonce, the method,
--- the path and the body, so the API key itself never leaves this machine's files. Every
--- response is signed too, and commands are only acted on after that signature checks out.
--- Gameplay logic stays in MainLogic: this module only calls GetRemoteSnapshot and
--- HandleRemoteCommand on it.
+-- The key goes only to the website, as a Bearer token over HTTPS (plain http is accepted
+-- for localhost testing only). Gameplay logic stays in MainLogic: this module only calls
+-- GetRemoteSnapshot and HandleRemoteCommand on it.
 local HttpService = game:GetService("HttpService")
 
 local Remote = {}
 Remote.__index = Remote
 
 local CONFIG = {
-    DefaultUrl = "http://localhost:8787",
+    -- UNSET: the deployed website's address, e.g. "https://denzero.example.com". Set it
+    -- before publishing the script; users can override it in Config -> Remote Control.
+    ServiceUrl = nil,
     CredentialsFolder = "Denzero",
     CredentialsFile = "Denzero/remote.json",
     SyncInterval = 1, -- seconds between syncs while connected
@@ -22,21 +22,12 @@ local CONFIG = {
     MaxOutbox = 200,
     MaxResultsPerSync = 50,
     MaxCommandsPerSync = 20,
-    MinKeyLength = 32,
-}
-
--- RFC 4231 test case 2 as base64; checked against the executor's crypt.hmac at startup
-local HMAC_TEST = {
-    Key = "Jefe",
-    Data = "what do ya want for nothing?",
-    Expected = "W9zBRr9gdU5qBCQmCJV1x1oAPwidJzmDnexYuWTsOEM=",
 }
 
 local Executor = {}
 do
     local env = getfenv(0)
     Executor.Request = env.request or env.http_request
-    Executor.Crypt = env.crypt
     Executor.ReadFile = env.readfile
     Executor.WriteFile = env.writefile
     Executor.IsFile = env.isfile
@@ -44,26 +35,7 @@ do
     Executor.MakeFolder = env.makefolder
 end
 
--- Potassium's crypt.hmac(key, data, "sha256") returns base64 (verified against RFC 4231)
-local function Hmac(key: string, message: string): string?
-    local crypt = Executor.Crypt
-    if type(crypt) ~= "table" or type(crypt.hmac) ~= "function" then
-        return nil
-    end
-
-    local ok, digest = pcall(crypt.hmac, key, message, "sha256")
-    if ok and type(digest) == "string" then
-        return digest
-    end
-
-    return nil
-end
-
-local function HmacWorks(): boolean
-    return Hmac(HMAC_TEST.Key, HMAC_TEST.Data) == HMAC_TEST.Expected
-end
-
--- http only to this machine; anything remote must be https
+-- https anywhere; plain http only to this machine
 local function NormalizeUrl(url: any): string?
     if type(url) ~= "string" then
         return nil
@@ -82,23 +54,9 @@ local function NormalizeUrl(url: any): string?
     return nil
 end
 
+-- Keys from the website: "dz_" followed by 43 base64url characters
 local function ValidKey(key: any): boolean
-    return type(key) == "string" and #key >= CONFIG.MinKeyLength and #key <= 256 and key:match("^[%w%-_=+/]+$") ~= nil
-end
-
-local function Header(headers: any, name: string): string?
-    if type(headers) ~= "table" then
-        return nil
-    end
-
-    local wanted = name:lower()
-    for key, value in headers do
-        if type(key) == "string" and key:lower() == wanted then
-            return tostring(value)
-        end
-    end
-
-    return nil
+    return type(key) == "string" and #key == 46 and key:match("^dz_[%w_%-]+$") ~= nil
 end
 
 local function Truncate(text: any, limit: number): string?
@@ -113,7 +71,7 @@ function Remote.new(logic: any)
     local self = setmetatable({}, Remote)
 
     self.logic = logic
-    self.url = CONFIG.DefaultUrl
+    self.url = NormalizeUrl(CONFIG.ServiceUrl)
     self.key = nil
     self.enabled = false
 
@@ -121,17 +79,15 @@ function Remote.new(logic: any)
     self.lastError = nil
     self.lastSync = nil
     self.failures = 0
-    self.clockOffset = 0
     self.sessionId = HttpService:GenerateGUID(false)
 
     self.handled = {} -- command id -> true
     self.handledOrder = {}
-    self.outbox = {} -- results waiting to be delivered to the relay
+    self.outbox = {} -- results waiting to be delivered to the website
 
     self.thread = nil
     self.running = false
     self.wakeRequested = false
-    self.cryptoOk = HmacWorks()
 
     self:LoadCredentials()
     return self
@@ -153,7 +109,7 @@ function Remote:LoadCredentials()
     end)
 
     if ok and type(data) == "table" then
-        self.url = NormalizeUrl(data.url) or CONFIG.DefaultUrl
+        self.url = NormalizeUrl(data.url) or self.url
         self.key = ValidKey(data.key) and data.key or nil
         self.enabled = data.enabled == true
     end
@@ -182,7 +138,7 @@ function Remote:HasKey(): boolean
     return self.key ~= nil
 end
 
-function Remote:GetUrl(): string
+function Remote:GetUrl(): string?
     return self.url
 end
 
@@ -193,7 +149,7 @@ function Remote:SetKey(key: any): (boolean, string)
     end
 
     if not ValidKey(key) then
-        return false, ("That doesn't look like a DenzeroRemote key (%d+ characters, letters, digits, - and _)."):format(CONFIG.MinKeyLength)
+        return false, "That isn't a Denzero API key. Keys start with dz_ and are 46 characters; copy it from the website."
     end
 
     self.key = key
@@ -214,13 +170,14 @@ end
 function Remote:SetUrl(url: any): (boolean, string)
     local normalized = NormalizeUrl(url)
     if not normalized then
-        return false, "Use http://localhost:PORT for this PC, or an https:// address."
+        return false, "Use the website's https:// address (http only works for localhost)."
     end
 
     self.url = normalized
     self.failures = 0
+    self.wakeRequested = true
     self:SaveCredentials()
-    return true, "Relay address saved."
+    return true, "Website address saved."
 end
 
 function Remote:SetEnabled(state: boolean)
@@ -235,16 +192,9 @@ end
 ------------------------------------------------------------------
 -- Transport
 ------------------------------------------------------------------
-function Remote:SignedRequest(method: string, path: string, body: string): (any, string?)
+function Remote:AuthedRequest(method: string, path: string, body: string): (any, string?)
     if not Executor.Request then
         return nil, "this executor has no request function"
-    end
-
-    local timestamp = tostring(os.time() + self.clockOffset)
-    local nonce = HttpService:GenerateGUID(false)
-    local signature = Hmac(self.key, table.concat({ timestamp, nonce, method, path, body }, "\n"))
-    if not signature then
-        return nil, "HMAC-SHA256 unavailable"
     end
 
     local ok, response = pcall(Executor.Request, {
@@ -252,40 +202,24 @@ function Remote:SignedRequest(method: string, path: string, body: string): (any,
         Method = method,
         Headers = {
             ["Content-Type"] = "application/json",
-            ["X-Denzero-Time"] = timestamp,
-            ["X-Denzero-Nonce"] = nonce,
-            ["X-Denzero-Signature"] = signature,
+            ["Authorization"] = "Bearer " .. self.key,
         },
         Body = body,
     })
 
     if not ok or type(response) ~= "table" then
-        return nil, "relay unreachable"
+        return nil, "website unreachable"
     end
 
     local status = tonumber(response.StatusCode) or 0
     local text = type(response.Body) == "string" and response.Body or ""
 
     if status == 401 then
-        -- Unsigned error body; only the clock hint is used from it
-        local okDecode, info = pcall(HttpService.JSONDecode, HttpService, text)
-        if okDecode and type(info) == "table" and info.error == "clock" and type(info.serverTime) == "number" then
-            self.clockOffset = math.floor(info.serverTime - os.time())
-            return nil, "clock adjusted"
-        end
         return nil, "unauthorized"
-    end
-
-    if status ~= 200 then
-        return nil, "relay answered HTTP " .. tostring(status)
-    end
-
-    -- The relay signs every response; anything else is not acted on
-    local responseTime = Header(response.Headers, "X-Denzero-Time")
-    local responseSignature = Header(response.Headers, "X-Denzero-Signature")
-    local expected = responseTime and Hmac(self.key, table.concat({ "response", nonce, responseTime, text }, "\n"))
-    if not responseSignature or not expected or expected ~= responseSignature then
-        return nil, "response signature invalid"
+    elseif status == 429 then
+        return nil, "rate limited"
+    elseif status ~= 200 then
+        return nil, "website answered HTTP " .. tostring(status)
     end
 
     local okDecode, data = pcall(HttpService.JSONDecode, HttpService, text)
@@ -388,7 +322,7 @@ function Remote:Sync(): boolean
         results = sending,
     })
 
-    local data, err = self:SignedRequest("POST", "/api/agent/sync", body)
+    local data, err = self:AuthedRequest("POST", "/api/agent/sync", body)
     if not data then
         self.lastError = err
         return false
@@ -397,10 +331,6 @@ function Remote:Sync(): boolean
     -- Delivered: drop exactly what was sent (newer reports stay queued)
     for _ = 1, #sending do
         table.remove(self.outbox, 1)
-    end
-
-    if type(data.serverTime) == "number" then
-        self.clockOffset = math.floor(data.serverTime - os.time())
     end
 
     self:HandleCommands(data.commands, tonumber(data.serverTime))
@@ -415,13 +345,13 @@ function Remote:Step(): number
         return 1
     end
 
-    if not self.cryptoOk then
-        self.status = "Unavailable: this executor's HMAC-SHA256 failed its self-test"
-        return 5
+    if not self.url then
+        self.status = "No website address set"
+        return 1
     end
 
     if not self.key then
-        self.status = "No API key: paste the key DenzeroRemote printed"
+        self.status = "No API key: log in with Discord on the website and copy your key"
         return 1
     end
 
@@ -431,15 +361,11 @@ function Remote:Step(): number
         return CONFIG.SyncInterval
     end
 
-    if self.lastError == "clock adjusted" then
-        return 0.2
-    end
-
     self.failures += 1
     local delay = math.min(CONFIG.SyncInterval * 2 ^ math.min(self.failures, 5), CONFIG.MaxBackoff)
 
     if self.lastError == "unauthorized" then
-        self.status = "Unauthorized: the API key doesn't match the relay's"
+        self.status = "Unauthorized: the key was revoked or replaced; copy the current one from the website"
         delay = CONFIG.MaxBackoff
     else
         self.status = ("Disconnected (%s), retrying in %ds"):format(tostring(self.lastError), math.floor(delay))
@@ -476,7 +402,7 @@ function Remote:Start()
 end
 
 function Remote:GetStatusText(): string
-    local lines = { "Status: " .. self.status, "Relay: " .. self.url }
+    local lines = { "Status: " .. self.status, "Website: " .. (self.url or "not set") }
 
     lines[#lines + 1] = "API key: " .. (self.key and "saved (hidden)" or "not set")
 

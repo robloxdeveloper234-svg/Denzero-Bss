@@ -1,9 +1,8 @@
-// Denzero Remote dashboard. Every request is signed with HMAC-SHA256 (Web Crypto) and every
-// response signature is checked before it is shown. All game text is inserted with
-// textContent, never as HTML.
+// Denzero website front end. Auth is the HttpOnly session cookie set by the Discord login;
+// every state-changing request also sends the session's CSRF token. All game text is
+// inserted with textContent, never as HTML.
 'use strict';
 
-const KEY_STORAGE = 'denzeroRemoteKey';
 const POLL_MS = 1500;
 const MAX_BACKOFF_MS = 15000;
 
@@ -21,79 +20,41 @@ const COMMAND_LABELS = {
 };
 
 const $ = (id) => document.getElementById(id);
-const encoder = new TextEncoder();
 
-let hmacKey = null;
-let clockOffset = 0;
+let csrf = null;
 let pollTimer = null;
 let failures = 0;
-let lastState = null;
 
 // ---------------------------------------------------------------------------------------
-// Crypto
+// API
 // ---------------------------------------------------------------------------------------
-async function importKey(secret) {
-  return crypto.subtle.importKey('raw', encoder.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-}
-
-async function sign(message) {
-  const digest = await crypto.subtle.sign('HMAC', hmacKey, encoder.encode(message));
-  let binary = '';
-  for (const byte of new Uint8Array(digest)) binary += String.fromCharCode(byte);
-  return btoa(binary);
-}
-
 class ApiError extends Error {
   constructor(message, status) { super(message); this.status = status; }
 }
 
 async function api(method, path, payload) {
-  const body = payload === undefined ? '' : JSON.stringify(payload);
-  const timestamp = String(Math.floor(Date.now() / 1000) + clockOffset);
-  const nonce = crypto.randomUUID();
-  const signature = await sign([timestamp, nonce, method, path, body].join('\n'));
+  const headers = { Accept: 'application/json' };
+  if (method !== 'GET') {
+    headers['Content-Type'] = 'application/json';
+    headers['X-CSRF-Token'] = csrf || '';
+  }
 
   let response;
   try {
     response = await fetch(path, {
       method,
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Denzero-Time': timestamp,
-        'X-Denzero-Nonce': nonce,
-        'X-Denzero-Signature': signature,
-      },
-      body: method === 'GET' ? undefined : body,
+      headers,
+      body: payload === undefined ? undefined : JSON.stringify(payload),
+      credentials: 'same-origin',
       cache: 'no-store',
-      credentials: 'omit',
     });
   } catch {
-    throw new ApiError('relay unreachable', 0);
+    throw new ApiError('website unreachable', 0);
   }
 
-  const text = await response.text();
-
-  if (response.status === 401) {
-    let info = {};
-    try { info = JSON.parse(text); } catch { /* unsigned error body */ }
-    if (info.error === 'clock' && typeof info.serverTime === 'number') {
-      clockOffset = info.serverTime - Math.floor(Date.now() / 1000);
-      throw new ApiError('clock adjusted', 401);
-    }
-    throw new ApiError('unauthorized', 401);
-  }
-
-  // Successful and validation answers are signed by the relay; check before trusting
-  const responseTime = response.headers.get('X-Denzero-Time');
-  const responseSignature = response.headers.get('X-Denzero-Signature');
-  if (!responseTime || !responseSignature ||
-      responseSignature !== await sign(['response', nonce, responseTime, text].join('\n'))) {
-    throw new ApiError('response signature invalid', response.status);
-  }
-
-  let data;
-  try { data = JSON.parse(text); } catch { throw new ApiError('malformed response', response.status); }
-  if (!response.ok) throw new ApiError(data.error || ('HTTP ' + response.status), response.status);
+  let data = {};
+  try { data = await response.json(); } catch { /* empty body */ }
+  if (!response.ok) throw new ApiError(data.error || 'HTTP ' + response.status, response.status);
   return data;
 }
 
@@ -128,6 +89,10 @@ function toast(message) {
   toast.timer = setTimeout(() => node.classList.remove('show'), 2600);
 }
 
+function when(seconds) {
+  return seconds ? new Date(seconds * 1000).toLocaleString() : 'never';
+}
+
 function describeCommand(command) {
   const label = COMMAND_LABELS[command.type] || command.type;
   const args = command.args || {};
@@ -137,23 +102,81 @@ function describeCommand(command) {
 }
 
 // ---------------------------------------------------------------------------------------
-// Rendering
+// Account and key
+// ---------------------------------------------------------------------------------------
+function renderAccount(me) {
+  setText('username', me.user.username);
+  const avatar = $('avatar');
+  if (me.user.avatar) {
+    avatar.src = 'https://cdn.discordapp.com/avatars/' + encodeURIComponent(me.user.id) + '/' + encodeURIComponent(me.user.avatar) + '.png?size=64';
+    avatar.classList.remove('hidden');
+  }
+  renderKey(me.key);
+}
+
+function renderKey(key) {
+  if (key) {
+    setText('keyStatus', 'Active key ' + key.prefix + '…, created ' + when(key.createdAt) + ', last used by the script ' + when(key.lastUsed) + '.');
+    $('createKeyButton').textContent = 'Regenerate key';
+    $('revokeKeyButton').disabled = false;
+  } else {
+    setText('keyStatus', 'No key yet. Create one and paste it into the script.');
+    $('createKeyButton').textContent = 'Create key';
+    $('revokeKeyButton').disabled = true;
+  }
+}
+
+$('createKeyButton').addEventListener('click', async () => {
+  const replacing = $('createKeyButton').textContent.startsWith('Regenerate');
+  if (replacing && !confirm('Regenerate the key? The script stops working until you paste the new one.')) return;
+  try {
+    const result = await api('POST', '/api/key');
+    $('newKeyValue').textContent = result.key;
+    $('newKey').classList.remove('hidden');
+    const me = await api('GET', '/api/me');
+    renderKey(me.key);
+  } catch (error) {
+    toast('Could not create a key: ' + error.message);
+  }
+});
+
+$('copyKeyButton').addEventListener('click', async () => {
+  try {
+    await navigator.clipboard.writeText($('newKeyValue').textContent);
+    toast('Key copied');
+  } catch {
+    toast('Copy failed: select the key and copy it by hand');
+  }
+});
+
+$('revokeKeyButton').addEventListener('click', async () => {
+  if (!confirm('Revoke the key? The script disconnects immediately.')) return;
+  try {
+    await api('DELETE', '/api/key');
+    $('newKey').classList.add('hidden');
+    clear($('newKeyValue'));
+    renderKey(null);
+    toast('Key revoked');
+  } catch (error) {
+    toast('Could not revoke the key: ' + error.message);
+  }
+});
+
+// ---------------------------------------------------------------------------------------
+// Dashboard
 // ---------------------------------------------------------------------------------------
 function render(status) {
   const state = status.state;
   const online = status.agent && status.agent.online;
-  setDot('agentDot', 'agentText', online ? 'ok' : 'bad', online ? 'Automation connected' : 'Automation offline');
+  setDot('agentDot', 'agentText', online ? 'ok' : 'bad', online ? 'Script connected' : 'Script offline');
 
-  const controls = document.querySelectorAll('[data-command], #fieldButton, #features input');
-  controls.forEach((node) => { node.disabled = !online; });
-
+  document.querySelectorAll('[data-command], #fieldButton, #features input').forEach((node) => { node.disabled = !online; });
   renderCommands(status.commands || []);
 
   if (!state || state.error) {
     setDot('runDot', 'runText', 'warn', state && state.error ? state.error : 'No data yet');
     return;
   }
-  lastState = state;
 
   if (state.paused) setDot('runDot', 'runText', 'warn', 'Paused');
   else if (state.automation) setDot('runDot', 'runText', 'ok', 'Running');
@@ -262,7 +285,7 @@ function renderPlanters(state) {
     const row = el('tr');
     row.appendChild(el('td', planter.type));
     row.appendChild(el('td', planter.field || '?'));
-    row.appendChild(el('td', planter.growth.toFixed(1) + '%'));
+    row.appendChild(el('td', Number(planter.growth).toFixed(1) + '%'));
     body.appendChild(row);
   }
   setText('planterNote', ((state.planters || []).length === 0 ? 'No planters out. ' : '') +
@@ -277,9 +300,7 @@ function renderFeatures(features) {
       const box = document.createElement('input');
       box.type = 'checkbox';
       box.dataset.feature = key;
-      box.addEventListener('change', () => {
-        sendCommand('set_feature', { feature: key, enabled: box.checked });
-      });
+      box.addEventListener('change', () => sendCommand('set_feature', { feature: key, enabled: box.checked }));
       label.appendChild(box);
       label.appendChild(el('span', FEATURE_LABELS[key]));
       container.appendChild(label);
@@ -311,15 +332,12 @@ function renderCommands(commands) {
   }
 }
 
-// ---------------------------------------------------------------------------------------
-// Commands
-// ---------------------------------------------------------------------------------------
 async function sendCommand(type, args) {
   try {
     const result = await api('POST', '/api/commands', { id: crypto.randomUUID(), type, args: args || {} });
     const label = describeCommand(result.command);
     toast(result.duplicate ? label + ' is already in progress' : label + ': ' + result.command.status);
-    poll(true);
+    poll();
   } catch (error) {
     toast('Command not sent: ' + error.message);
   }
@@ -328,7 +346,7 @@ async function sendCommand(type, args) {
 document.querySelectorAll('[data-command]').forEach((button) => {
   button.addEventListener('click', () => {
     const type = button.dataset.command;
-    if (type === 'stop' && !confirm('Stop the automation and cancel every queued task?')) return;
+    if (type === 'stop' && !confirm('Stop the script and cancel every queued task?')) return;
     sendCommand(type);
   });
 });
@@ -339,77 +357,53 @@ $('fieldButton').addEventListener('click', () => {
 });
 
 // ---------------------------------------------------------------------------------------
-// Polling and login
+// Polling and session
 // ---------------------------------------------------------------------------------------
-async function poll(immediate) {
+async function poll() {
   clearTimeout(pollTimer);
-  if (!hmacKey) return;
-
   let delay = POLL_MS;
   try {
-    const status = await api('GET', '/api/status');
+    render(await api('GET', '/api/status'));
     failures = 0;
-    setDot('relayDot', 'relayText', 'ok', 'Relay connected');
-    render(status);
   } catch (error) {
-    if (error.message === 'clock adjusted') {
-      delay = 100;
-    } else if (error.status === 401) {
-      logout('That key was refused by the relay.');
+    if (error.status === 401) {
+      showLogin('Your session ended. Log in again.');
       return;
-    } else {
-      failures += 1;
-      delay = Math.min(POLL_MS * 2 ** failures, MAX_BACKOFF_MS);
-      setDot('relayDot', 'relayText', 'bad', 'Relay: ' + error.message + ', retrying in ' + Math.round(delay / 1000) + 's');
-      setDot('agentDot', 'agentText', '', 'Automation: unknown');
     }
+    failures += 1;
+    delay = Math.min(POLL_MS * 2 ** failures, MAX_BACKOFF_MS);
+    setDot('agentDot', 'agentText', 'bad', 'Website: ' + error.message + ', retrying in ' + Math.round(delay / 1000) + 's');
   }
-  if (!immediate || hmacKey) pollTimer = setTimeout(() => poll(false), delay);
+  pollTimer = setTimeout(poll, delay);
 }
 
-async function login(secret) {
-  secret = (secret || '').trim();
-  if (secret.length < 32) {
-    $('loginError').textContent = 'That key is too short.';
-    return;
-  }
-  hmacKey = await importKey(secret);
-  try {
-    await api('GET', '/api/status');
-  } catch (error) {
-    if (error.message === 'clock adjusted') {
-      try { await api('GET', '/api/status'); } catch (retry) { return loginFailed(retry); }
-    } else {
-      return loginFailed(error);
-    }
-  }
-  sessionStorage.setItem(KEY_STORAGE, secret);
-  $('keyInput').value = '';
-  $('login').classList.add('hidden');
-  $('app').classList.remove('hidden');
-  poll(false);
-}
-
-function loginFailed(error) {
-  hmacKey = null;
-  $('loginError').textContent = error.status === 401 ? 'The relay refused that key.' : 'Could not reach the relay: ' + error.message;
-}
-
-function logout(message) {
+function showLogin(message) {
   clearTimeout(pollTimer);
-  hmacKey = null;
-  sessionStorage.removeItem(KEY_STORAGE);
+  csrf = null;
   $('app').classList.add('hidden');
   $('login').classList.remove('hidden');
-  $('loginError').textContent = message || '';
+  setText('loginError', message || '');
 }
 
-$('keyButton').addEventListener('click', () => login($('keyInput').value));
-$('keyInput').addEventListener('keydown', (event) => { if (event.key === 'Enter') login($('keyInput').value); });
-$('logoutButton').addEventListener('click', () => logout('Key forgotten.'));
+$('logoutButton').addEventListener('click', async () => {
+  try { await api('POST', '/auth/logout'); } catch { /* the session is gone either way */ }
+  showLogin('Logged out.');
+});
 
-if (!window.isSecureContext || !crypto.subtle) {
-  $('loginError').textContent = 'Open the dashboard at http://localhost (or over https) so the browser allows Web Crypto.';
-} else if (sessionStorage.getItem(KEY_STORAGE)) {
-  login(sessionStorage.getItem(KEY_STORAGE));
+async function start() {
+  const failed = new URLSearchParams(location.search).get('login') === 'failed';
+  if (location.search) history.replaceState(null, '', '/');
+
+  try {
+    const me = await api('GET', '/api/me');
+    csrf = me.csrf;
+    renderAccount(me);
+    $('login').classList.add('hidden');
+    $('app').classList.remove('hidden');
+    poll();
+  } catch (error) {
+    showLogin(failed ? 'Discord login didn\'t complete. Try again.' : (error.status === 401 ? '' : 'Website error: ' + error.message));
+  }
 }
+
+start();
