@@ -100,8 +100,27 @@ script syncs too fast.
 | `GET` | `/api/me` | User, CSRF token, key prefix and dates |
 | `POST` | `/api/key` | CSRF. Creates or replaces the key; the only response that contains it |
 | `DELETE` | `/api/key` | CSRF. Revokes the key |
-| `GET` | `/api/status` | Script online state, latest snapshot, last 30 commands |
+| `GET` | `/api/status` | Script online state, latest snapshot, last 30 commands, quest progress (`quests`, `questsLive`, `questsUpdatedAt`) |
 | `POST` | `/api/commands` | CSRF. `{ "id", "type", "args" }` |
+
+### Quest progress
+
+The script reads its quests through the game's own Quests module and sends them in every
+snapshot as `quests`:
+
+```json
+{
+  "active": [ { "id", "name", "npc", "repeatable", "complete",
+                "tasks": [ { "text", "done", "goal", "fraction", "complete" } ] } ],
+  "completed": { "count", "tasks", "names": [ { "id", "name", "npc" } ] }
+}
+```
+
+`complete` on an active quest means every task is done and it can be handed in. The website
+saves the latest copy per account in `quest_snapshots` whenever it changes, so the Quests page
+keeps showing progress after a refresh, a website restart, or while the script is offline
+(`questsLive: false`). The page remembers which quests it already celebrated in the browser's
+`localStorage`, so the completion animation plays once.
 
 ### Commands
 

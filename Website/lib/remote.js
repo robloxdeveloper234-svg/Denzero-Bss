@@ -36,7 +36,7 @@ const accounts = new Map();
 function account(userId) {
   let entry = accounts.get(userId);
   if (!entry) {
-    entry = { agent: { lastSeen: 0, sessionId: null, state: null }, commands: [], index: new Map() };
+    entry = { agent: { lastSeen: 0, sessionId: null, state: null }, commands: [], index: new Map(), questsJson: null };
     accounts.set(userId, entry);
   }
   return entry;
@@ -181,6 +181,18 @@ function status(userId) {
   };
 }
 
+// The quest part of the latest snapshot as JSON, when it changed since the last call
+// (so the caller only writes it to the database on a change)
+function takeQuestChange(userId) {
+  const entry = account(userId);
+  const quests = entry.agent.state && entry.agent.state.quests;
+  if (!quests || typeof quests !== 'object') return null;
+  const json = JSON.stringify(quests);
+  if (json === entry.questsJson) return null;
+  entry.questsJson = json;
+  return json;
+}
+
 // A revoked or replaced key disconnects the script immediately
 function forgetAgent(userId) {
   const entry = accounts.get(userId);
@@ -190,4 +202,4 @@ function forgetAgent(userId) {
   }
 }
 
-module.exports = { addCommand, agentSync, status, forgetAgent, publicCommand };
+module.exports = { addCommand, agentSync, status, forgetAgent, publicCommand, takeQuestChange };

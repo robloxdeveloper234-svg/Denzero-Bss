@@ -41,6 +41,14 @@ db.exec(`
   );
 
   CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
+
+  -- Last quest progress the script reported, so the page has it after refreshes,
+  -- restarts and while the script is offline
+  CREATE TABLE IF NOT EXISTS quest_snapshots (
+    user_id     TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    data        TEXT NOT NULL,
+    updated_at  INTEGER NOT NULL
+  );
 `);
 
 const now = () => Math.floor(Date.now() / 1000);
@@ -67,6 +75,12 @@ const statements = {
   deleteSession: db.prepare('DELETE FROM sessions WHERE token_hash = ?'),
   deleteUserSessions: db.prepare('DELETE FROM sessions WHERE user_id = ?'),
   purgeSessions: db.prepare('DELETE FROM sessions WHERE expires_at < ?'),
+
+  saveQuests: db.prepare(`
+    INSERT INTO quest_snapshots (user_id, data, updated_at) VALUES (?, ?, ?)
+    ON CONFLICT(user_id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at
+  `),
+  getQuests: db.prepare('SELECT data, updated_at FROM quest_snapshots WHERE user_id = ?'),
 };
 
 module.exports = {
@@ -100,4 +114,15 @@ module.exports = {
   deleteSession: (tokenHash) => statements.deleteSession.run(tokenHash),
   deleteUserSessions: (userId) => statements.deleteUserSessions.run(userId),
   purgeExpiredSessions: () => statements.purgeSessions.run(now()),
+
+  saveQuests: (userId, json) => statements.saveQuests.run(userId, json, now()),
+  getQuests(userId) {
+    const row = statements.getQuests.get(userId);
+    if (!row) return null;
+    try {
+      return { data: JSON.parse(row.data), updatedAt: row.updated_at };
+    } catch {
+      return null;
+    }
+  },
 };

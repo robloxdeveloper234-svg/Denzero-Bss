@@ -2,141 +2,266 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
 <title>Denzero</title>
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
 
-<section id="login" class="center hidden">
-  <h2>Denzero</h2>
-  <p>Link your Discord account to get an API key for the script and to control it from this page.
-     The site only reads your Discord id, name and avatar.</p>
-  <a class="button discord" href="/auth/discord">Log in with Discord</a>
-  <p id="loginError"></p>
-</section>
-
-<div id="app" class="hidden">
-  <header>
-    <h1>Denzero</h1>
-    <span class="pill"><span id="agentDot" class="dot"></span><span id="agentText">Script</span></span>
-    <span class="pill"><span id="runDot" class="dot"></span><span id="runText">-</span></span>
-    <div class="spacer"></div>
-    <img id="avatar" class="avatar hidden" alt="">
-    <span id="username"></span>
-    <button id="logoutButton">Log out</button>
-  </header>
-
-  <main>
-    <section class="wide">
-      <h2>API key</h2>
-      <p id="keyStatus" class="muted">-</p>
-      <div id="newKey" class="hidden">
-        <p class="strong">Your new key. Copy it now: it won't be shown again.</p>
-        <code id="newKeyValue" class="keybox"></code>
-        <div class="row gap-top">
-          <button id="copyKeyButton" class="primary">Copy</button>
-          <span class="muted">Paste it into Denzero: Config → Remote Control → API Key.</span>
-        </div>
-      </div>
-      <div class="row gap-top">
-        <button id="createKeyButton">Create key</button>
-        <button id="revokeKeyButton" class="danger">Revoke key</button>
-      </div>
-    </section>
-
-    <section>
-      <h2>Control</h2>
-      <div class="row">
-        <button data-command="start" class="primary">Start</button>
-        <button data-command="pause">Pause</button>
-        <button data-command="resume">Resume</button>
-        <button data-command="stop" class="danger">Stop</button>
-      </div>
-      <p class="muted note">Stop also cancels queued tasks; Pause keeps them.</p>
-      <div class="row gap-top">
-        <button data-command="convert_now">Convert now</button>
-        <button data-command="harvest_planters">Harvest planters</button>
-        <button data-command="run_goal">Do current goal</button>
-        <button data-command="reevaluate_goals">Re-evaluate goals</button>
-      </div>
-    </section>
-
-    <section>
-      <h2>Farming</h2>
-      <dl class="kv">
-        <dt>Doing</dt><dd id="task">-</dd>
-        <dt>Selected field</dt><dd id="selectedField">-</dd>
-        <dt>Farming now</dt><dd id="farmingField">-</dd>
-      </dl>
-      <div class="row gap-top">
-        <select id="fieldSelect" class="grow" aria-label="Farming field"></select>
-        <button id="fieldButton">Set field</button>
-      </div>
-    </section>
-
-    <section>
-      <h2>Honey</h2>
-      <div class="big" id="honey">-</div>
-      <dl class="kv gap-top">
-        <dt>This session</dt><dd id="gained">-</dd>
-        <dt>Rate</dt><dd id="rate">-</dd>
-        <dt>Pollen</dt><dd id="pollen">-</dd>
-        <dt>Conversion</dt><dd id="conversion">-</dd>
-      </dl>
-    </section>
-
-    <section>
-      <h2>Task queue</h2>
-      <dl class="kv"><dt>Running</dt><dd id="activeTask">-</dd></dl>
-      <ol id="queue" class="gap-top"></ol>
-      <p id="queueEmpty" class="muted note">Empty: the script farms the selected field.</p>
-    </section>
-
-    <section>
-      <h2>Progression goal</h2>
-      <div id="goalTitle" class="strong">-</div>
-      <div id="goalNeed" class="muted"></div>
-      <div class="bar"><div id="goalBar"></div></div>
-      <ul id="goals" class="gap-top"></ul>
-    </section>
-
-    <section>
-      <h2>Hive</h2>
-      <dl class="kv" id="hive"></dl>
-    </section>
-
-    <section>
-      <h2>Planters</h2>
-      <table>
-        <thead><tr><th>Planter</th><th>Field</th><th>Growth</th></tr></thead>
-        <tbody id="planters"></tbody>
-      </table>
-      <p id="planterNote" class="muted note"></p>
-    </section>
-
-    <section>
-      <h2>Features</h2>
-      <div class="switches" id="features"></div>
-    </section>
-
-    <section class="wide">
-      <h2>Commands</h2>
-      <table>
-        <thead><tr><th>Sent</th><th>Command</th><th>Status</th><th>Detail</th></tr></thead>
-        <tbody id="commands"></tbody>
-      </table>
-    </section>
-
-    <section class="wide">
-      <h2>Activity</h2>
-      <pre id="log"></pre>
-    </section>
-  </main>
+<!-- Login -->
+<div id="login" class="login hidden">
+  <div class="login-card">
+    <div class="brand brand-large">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24"><path d="M12 2l8.66 5v10L12 22l-8.66-5V7z"/></svg>
+      </span>
+      <span>Denzero</span>
+    </div>
+    <h1>Control your hive from anywhere</h1>
+    <p class="muted">Link your Discord account to get an API key for the script, follow your quests and send commands from this page. The site only reads your Discord id, name and avatar.</p>
+    <a class="btn btn-discord btn-block" href="/auth/discord">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.3 4.4A19.8 19.8 0 0 0 15.4 3l-.6 1.3a18.4 18.4 0 0 0-5.6 0L8.6 3a19.7 19.7 0 0 0-4.9 1.4C.6 9 .1 13.5.3 18a19.9 19.9 0 0 0 6 3l1.3-2.1a12.9 12.9 0 0 1-2-1l.5-.4a14.2 14.2 0 0 0 12 0l.5.4c-.6.4-1.3.7-2 1l1.3 2.1a19.8 19.8 0 0 0 6-3c.5-5.2-.8-9.7-3.6-13.6zM8.7 15.3c-1.2 0-2.1-1.1-2.1-2.4s.9-2.4 2.1-2.4 2.2 1.1 2.1 2.4c0 1.3-.9 2.4-2.1 2.4zm6.6 0c-1.2 0-2.1-1.1-2.1-2.4s.9-2.4 2.1-2.4 2.2 1.1 2.1 2.4c0 1.3-.9 2.4-2.1 2.4z"/></svg>
+      Log in with Discord
+    </a>
+    <p id="loginError" class="error-text" role="alert"></p>
+  </div>
 </div>
 
-<div id="toast" role="status" aria-live="polite"></div>
+<!-- App -->
+<div id="app" class="shell hidden">
+  <nav class="sidebar" aria-label="Main">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24"><path d="M12 2l8.66 5v10L12 22l-8.66-5V7z"/></svg>
+      </span>
+      <span class="brand-name">Denzero</span>
+    </div>
+    <a class="nav-item" href="#overview" data-page="overview">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 13h8V3H3zm0 8h8v-6H3zm10 0h8V11h-8zm0-18v6h8V3z"/></svg>
+      <span>Overview</span>
+    </a>
+    <a class="nav-item" href="#quests" data-page="quests">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 11l3 3 8-8 1.4 1.4L12 16.8 7.6 12.4zM19 19H5V5h10V3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-8h-2z"/></svg>
+      <span>Quests</span>
+      <span id="navQuestBadge" class="nav-badge hidden"></span>
+    </a>
+    <a class="nav-item" href="#control" data-page="control">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17v2h6v-2zM3 5v2h10V5zm10 16v-2h8v-2h-8v-2h-2v6zM7 9v2H3v2h4v2h2V9zm14 4v-2H11v2zm-6-4h2V7h4V5h-4V3h-2z"/></svg>
+      <span>Control</span>
+    </a>
+    <a class="nav-item" href="#account" data-page="account">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12.65 10A6 6 0 1 0 12.65 14H17v4h4v-4h2v-4zM7 14a2 2 0 1 1 0-4 2 2 0 0 1 0 4z"/></svg>
+      <span>API key</span>
+    </a>
+    <div class="sidebar-foot">
+      <div class="status-line"><span id="agentDot" class="dot"></span><span id="agentText">Script</span></div>
+      <div class="status-line"><span id="runDot" class="dot"></span><span id="runText">-</span></div>
+    </div>
+  </nav>
+
+  <div class="content">
+    <header class="topbar">
+      <h1 id="pageTitle">Overview</h1>
+      <div class="topbar-right">
+        <span class="chip chip-status"><span id="agentDotTop" class="dot"></span><span id="agentTextTop">Script</span></span>
+        <div class="user">
+          <img id="avatar" class="avatar hidden" alt="">
+          <span id="username" class="user-name"></span>
+        </div>
+        <button id="logoutButton" class="btn btn-ghost btn-sm">Log out</button>
+      </div>
+    </header>
+
+    <!-- Overview -->
+    <main id="page-overview" class="page" data-title="Overview">
+      <div class="grid stats-grid">
+        <article class="card stat">
+          <span class="stat-label">Honey</span>
+          <span class="stat-value" id="honey">-</span>
+          <span class="stat-sub" id="gained">-</span>
+        </article>
+        <article class="card stat">
+          <span class="stat-label">Honey per hour</span>
+          <span class="stat-value" id="rate">-</span>
+          <span class="stat-sub" id="sessionTime">-</span>
+        </article>
+        <article class="card stat">
+          <span class="stat-label">Backpack</span>
+          <span class="stat-value" id="pollen">-</span>
+          <div class="meter"><div id="pollenBar"></div></div>
+        </article>
+        <article class="card stat">
+          <span class="stat-label">Quests</span>
+          <span class="stat-value" id="overviewQuestPercent">-</span>
+          <div class="meter"><div id="overviewQuestBar"></div></div>
+        </article>
+      </div>
+
+      <div class="grid two-col">
+        <article class="card">
+          <header class="card-head"><h2>Now</h2></header>
+          <dl class="kv">
+            <dt>Doing</dt><dd id="task">-</dd>
+            <dt>Farming</dt><dd id="farmingField">-</dd>
+            <dt>Conversion</dt><dd id="conversion">-</dd>
+            <dt>Running task</dt><dd id="activeTask">-</dd>
+          </dl>
+          <h3 class="subhead">Task queue</h3>
+          <ol id="queue" class="queue"></ol>
+          <p id="queueEmpty" class="empty">Empty: the script farms the selected field.</p>
+        </article>
+
+        <article class="card">
+          <header class="card-head"><h2>Progression goal</h2></header>
+          <div id="goalTitle" class="goal-title">-</div>
+          <div id="goalNeed" class="muted"></div>
+          <div class="meter meter-lg"><div id="goalBar"></div></div>
+          <h3 class="subhead">Up next</h3>
+          <ul id="goals" class="plain-list"></ul>
+        </article>
+
+        <article class="card">
+          <header class="card-head"><h2>Hive</h2></header>
+          <dl class="kv" id="hive"></dl>
+        </article>
+
+        <article class="card">
+          <header class="card-head"><h2>Planters</h2></header>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Planter</th><th>Field</th><th>Growth</th></tr></thead>
+              <tbody id="planters"></tbody>
+            </table>
+          </div>
+          <p id="planterNote" class="muted small"></p>
+        </article>
+
+        <article class="card span-2">
+          <header class="card-head"><h2>Activity</h2></header>
+          <pre id="log" class="log"></pre>
+        </article>
+      </div>
+    </main>
+
+    <!-- Quests -->
+    <main id="page-quests" class="page hidden" data-title="Quests">
+      <section class="card quest-summary">
+        <div class="ring-wrap">
+          <svg class="ring" viewBox="0 0 120 120" aria-hidden="true">
+            <circle class="ring-track" cx="60" cy="60" r="52"/>
+            <circle id="ringValue" class="ring-value" cx="60" cy="60" r="52"/>
+          </svg>
+          <div class="ring-label">
+            <span id="overallPercent" class="ring-number">0%</span>
+            <span class="ring-caption">of all tasks</span>
+          </div>
+        </div>
+        <div class="summary-grid">
+          <div class="metric"><span class="metric-value" id="mTotal">-</span><span class="metric-label">Total quests</span></div>
+          <div class="metric"><span class="metric-value good" id="mCompleted">-</span><span class="metric-label">Completed</span></div>
+          <div class="metric"><span class="metric-value" id="mActive">-</span><span class="metric-label">Active</span></div>
+          <div class="metric"><span class="metric-value warn" id="mRemaining">-</span><span class="metric-label">Remaining</span></div>
+          <div class="metric"><span class="metric-value good" id="mTasksDone">-</span><span class="metric-label">Tasks done</span></div>
+          <div class="metric"><span class="metric-value warn" id="mTasksLeft">-</span><span class="metric-label">Tasks left</span></div>
+        </div>
+        <p id="questSource" class="muted small summary-note"></p>
+      </section>
+
+      <div class="toolbar">
+        <div class="segmented" role="tablist" aria-label="Quest filter">
+          <button class="seg active" data-filter="all" role="tab">All <span id="countAll"></span></button>
+          <button class="seg" data-filter="progress" role="tab">In progress <span id="countProgress"></span></button>
+          <button class="seg" data-filter="ready" role="tab">Ready <span id="countReady"></span></button>
+          <button class="seg" data-filter="done" role="tab">Completed <span id="countDone"></span></button>
+        </div>
+      </div>
+
+      <div id="questList" class="quest-grid"></div>
+      <p id="questEmpty" class="empty hidden"></p>
+    </main>
+
+    <!-- Control -->
+    <main id="page-control" class="page hidden" data-title="Control">
+      <div class="grid two-col">
+        <article class="card">
+          <header class="card-head"><h2>Automation</h2></header>
+          <div class="btn-row">
+            <button data-command="start" class="btn btn-primary">Start</button>
+            <button data-command="pause" class="btn">Pause</button>
+            <button data-command="resume" class="btn">Resume</button>
+            <button data-command="stop" class="btn btn-danger">Stop</button>
+          </div>
+          <p class="muted small">Stop also cancels queued tasks; Pause keeps them.</p>
+          <h3 class="subhead">Actions</h3>
+          <div class="btn-row">
+            <button data-command="convert_now" class="btn">Convert now</button>
+            <button data-command="harvest_planters" class="btn">Harvest planters</button>
+            <button data-command="run_goal" class="btn">Do current goal</button>
+            <button data-command="reevaluate_goals" class="btn">Re-evaluate goals</button>
+          </div>
+        </article>
+
+        <article class="card">
+          <header class="card-head"><h2>Farming field</h2></header>
+          <dl class="kv">
+            <dt>Selected</dt><dd id="selectedField">-</dd>
+            <dt>Farming now</dt><dd id="farmingFieldControl">-</dd>
+          </dl>
+          <div class="field-row">
+            <select id="fieldSelect" aria-label="Farming field"></select>
+            <button id="fieldButton" class="btn btn-primary">Set field</button>
+          </div>
+        </article>
+
+        <article class="card span-2">
+          <header class="card-head"><h2>Features</h2></header>
+          <div class="switches" id="features"></div>
+        </article>
+
+        <article class="card span-2">
+          <header class="card-head"><h2>Commands</h2></header>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Sent</th><th>Command</th><th>Status</th><th>Detail</th></tr></thead>
+              <tbody id="commands"></tbody>
+            </table>
+          </div>
+        </article>
+      </div>
+    </main>
+
+    <!-- Account -->
+    <main id="page-account" class="page hidden" data-title="API key">
+      <article class="card narrow">
+        <header class="card-head"><h2>API key</h2></header>
+        <p id="keyStatus" class="muted">-</p>
+        <div id="newKey" class="new-key hidden">
+          <p class="strong">Your new key. Copy it now: it won't be shown again.</p>
+          <code id="newKeyValue" class="keybox"></code>
+          <div class="btn-row">
+            <button id="copyKeyButton" class="btn btn-primary">Copy key</button>
+          </div>
+        </div>
+        <div class="btn-row">
+          <button id="createKeyButton" class="btn">Create key</button>
+          <button id="revokeKeyButton" class="btn btn-danger">Revoke key</button>
+        </div>
+        <h3 class="subhead">Connect the script</h3>
+        <ol class="steps">
+          <li>Create a key above and copy it.</li>
+          <li>In Denzero, open <strong>Config → Remote Control</strong>.</li>
+          <li>Paste it into <strong>API Key</strong> and turn on <strong>Enable Remote Control</strong>.</li>
+          <li>The status at the bottom of the menu here switches to <strong>Script connected</strong>.</li>
+        </ol>
+      </article>
+    </main>
+  </div>
+</div>
+
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<div id="confetti" class="confetti" aria-hidden="true"></div>
 <script src="/app.js"></script>
 </body>
 </html>

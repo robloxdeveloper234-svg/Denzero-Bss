@@ -141,6 +141,24 @@ async function agentSync(req, res) {
   if (result.error) return sendError(res, 400, result.error);
 
   db.touchApiKey(userId);
+  const questJson = remote.takeQuestChange(userId);
+  if (questJson) db.saveQuests(userId, questJson);
+  sendJson(res, 200, result);
+}
+
+// Live state from the script, with quest progress falling back to the last saved copy
+function status(res, session) {
+  const result = remote.status(session.userId);
+  const live = result.state && result.state.quests;
+  const saved = live ? null : db.getQuests(session.userId);
+  result.quests = live || (saved ? saved.data : null);
+  result.questsLive = Boolean(live);
+  result.questsUpdatedAt = live ? result.serverTime : (saved ? saved.updatedAt : null);
+  if (result.state) {
+    // Copy: the stored snapshot must keep its quests for takeQuestChange
+    result.state = { ...result.state };
+    delete result.state.quests;
+  }
   sendJson(res, 200, result);
 }
 
@@ -180,7 +198,7 @@ async function route(req, res) {
 
   switch (`${method} ${pathname}`) {
     case 'GET /api/me': return me(res, session);
-    case 'GET /api/status': return sendJson(res, 200, remote.status(session.userId));
+    case 'GET /api/status': return status(res, session);
     case 'POST /api/commands': return newCommand(req, res, session);
     case 'POST /api/key': return createKey(res, session);
     case 'DELETE /api/key': return revokeKey(res, session);

@@ -4334,6 +4334,145 @@ local function JsonNumber(value: any): number?
     return nil
 end
 
+-- Every active quest with each task's progress, plus completed-quest totals, read through
+-- the game's Quests module (Quests:Get, Quests.ResolveTasks, Quests:Progress and
+-- Quests:CanComplete; verified live). Some task descriptions are functions that take
+-- the stats table. One pass at the game's identity, no yields.
+local MAX_COMPLETED_NAMES = 50
+
+local function ReadQuestProgress(stats: { [string]: any }, taskCounts: { [string]: number }): { [string]: any }
+    local RS: any = game:GetService("ReplicatedStorage")
+    local requireModule: any = require
+    local Quests = requireModule(RS.Quests)
+    local questData = type(stats.Quests) == "table" and stats.Quests or {}
+
+    local function Number(value: any): number?
+        if type(value) == "number" and value == value and value ~= math.huge and value ~= -math.huge then
+            return value
+        end
+        return nil
+    end
+
+    local function Describe(taskData: { [string]: any }): string
+        local description = taskData.Description
+        if type(description) == "function" then
+            local ok, text = pcall(description, stats)
+            description = ok and text or nil
+        end
+        return type(description) == "string" and description or tostring(taskData.Type or "Task")
+    end
+
+    local function Definition(name: string): { [string]: any }?
+        local ok, definition = pcall(function()
+            return Quests:Get(name)
+        end)
+        return ok and type(definition) == "table" and definition or nil
+    end
+
+    local active = {}
+    for _, entry in questData.Active or {} do
+        local name = type(entry) == "table" and entry.Name or nil
+        local definition = type(name) == "string" and Definition(name) or nil
+
+        if definition then
+            local okTasks, tasks = pcall(Quests.ResolveTasks, definition, stats)
+            local okProgress, progress = pcall(function()
+                return Quests:Progress(name, stats)
+            end)
+
+            local quest = {
+                id = name,
+                name = type(definition.DisplayName) == "string" and definition.DisplayName or name,
+                npc = definition.NPC,
+                repeatable = definition.Repeatable == true,
+                tasks = {},
+            }
+
+            local allDone = true
+            if okTasks and type(tasks) == "table" then
+                for index, taskData in tasks do
+                    local step = okProgress and type(progress) == "table" and progress[index] or nil
+                    local fraction = type(step) == "table" and Number(step[1]) or 0
+                    local complete = fraction >= 1
+                    allDone = allDone and complete
+
+                    table.insert(quest.tasks, {
+                        text = Describe(taskData),
+                        done = type(step) == "table" and Number(step[2]) or nil,
+                        goal = type(step) == "table" and Number(step[3]) or nil,
+                        fraction = math.clamp(fraction, 0, 1),
+                        complete = complete,
+                    })
+                end
+            end
+
+            local okCan, canComplete = pcall(function()
+                return Quests:CanComplete(name, stats)
+            end)
+            quest.complete = if okCan then canComplete == true else (allDone and #quest.tasks > 0)
+
+            table.insert(active, quest)
+        end
+    end
+
+    -- Completed quests: all their tasks count as done
+    local completed = { count = 0, tasks = 0, names = {} }
+    local completedList = type(questData.Completed) == "table" and questData.Completed or {}
+    for _, name in completedList do
+        if type(name) == "string" then
+            completed.count += 1
+
+            local count = taskCounts[name]
+            if count == nil then
+                count = 0
+                local definition = Definition(name)
+                if definition then
+                    local okTasks, tasks = pcall(Quests.ResolveTasks, definition, stats)
+                    count = okTasks and type(tasks) == "table" and #tasks or 0
+                end
+                taskCounts[name] = count
+            end
+            completed.tasks += count
+        end
+    end
+
+    -- Most recent last in the game's list; keep the newest few for display
+    for index = math.max(1, #completedList - MAX_COMPLETED_NAMES + 1), #completedList do
+        local name = completedList[index]
+        if type(name) == "string" then
+            local definition = Definition(name)
+            table.insert(completed.names, {
+                id = name,
+                name = definition and type(definition.DisplayName) == "string" and definition.DisplayName or name,
+                npc = definition and definition.NPC or nil,
+            })
+        end
+    end
+
+    return { active = active, completed = completed }
+end
+
+function MainLogic:GetQuestProgress(): { [string]: any }?
+    local cache = self.questProgressCache
+    if cache and os.clock() - cache.At < FARM_CONFIG.QuestPlanInterval then
+        return cache.Data
+    end
+
+    local stats = self:GetStats()
+    if not stats then
+        return cache and cache.Data or nil
+    end
+
+    self.completedTaskCounts = self.completedTaskCounts or {}
+    local ok, data = self:CallAsGame(ReadQuestProgress, stats, self.completedTaskCounts)
+    if not ok or type(data) ~= "table" then
+        return cache and cache.Data or nil
+    end
+
+    self.questProgressCache = { At = os.clock(), Data = data }
+    return data
+end
+
 function MainLogic:GetRemoteSnapshot(): { [string]: any }
     local settings = self.Settings
     local pollen, capacity = self:GetPollen()
@@ -4457,6 +4596,7 @@ function MainLogic:GetRemoteSnapshot(): { [string]: any }
         planterGrowth = settings.PlanterGrowth,
         features = features,
         log = table.clone(self.logLines),
+        quests = self:GetQuestProgress(),
     }
 end
 
