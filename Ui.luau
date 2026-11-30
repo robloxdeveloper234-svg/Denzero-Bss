@@ -79,8 +79,7 @@ function Ui.Functions.CreateWindow(MainLogic)
         Values = MainLogic.Fields,
         Flag = "FieldDropdown",
         Callback = function(selected)
-            -- MainLogic:SelectField(selected)
-            print(selected)
+            MainLogic:SelectField(selected)
         end
     })
 
@@ -88,8 +87,7 @@ function Ui.Functions.CreateWindow(MainLogic)
         Title = "AutoFarm",
         Flag = "AutoFarmToggle",
         Callback = function(state)
-            -- MainLogic:Farm(state)
-            print(state)
+            MainLogic:Farm(state)
         end
     })
 
